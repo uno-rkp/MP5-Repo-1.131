@@ -1,0 +1,774 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="MAIN" Id="{f86d5d42-a734-4e55-93be-d83716eb1fb2}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+	SafetyRun AT %Q*: BOOL:= True; //Run signal to safety group
+	SafetyErrorAck AT %Q*: BOOL; //Safety error ack and reset (MUST be toggled twice first time after activation)
+	
+	DevState at %i*: uint; //Dummy var to prevent no link error
+
+
+//***************************** Beckhoff TwinCAT Examples **********************************
+//                                                                                        	
+//************************************* WARNING ********************************************
+// This program is only an example. If it is used as a control program in any real        	
+// application, Beckhoff is not responsible for any malfunction, loss or damage           	
+// which could arise by using this program!                                               	
+//
+
+	aborting: BOOL; //Execute aborting seq
+	starting: BOOL; //Execute starting seq
+	response: ITF_Response;
+	bStartButton : BOOL;
+	fbStartButton : R_TRIG;
+
+
+	fbMover: FB_Mover; //Manual functions
+	fbDemo: FB_XplanaOneTileDemo; //Demo seq
+	
+	bGetOids: BOOL:= TRUE; //Update oidlist
+	
+	seq: ST_SeqData; //Sequence data
+	loop: BOOL:= TRUE;
+	lrAcceleration : LREAL := 10000;
+	startFreeMove : BOOL := FALSE;
+    StartPos : ARRAY[1..3] OF INT := [120, 360,0];
+	pressPos : ARRAY[1..3] OF INT:= [60, 70,0];
+	CamPosD0 : ARRAY[1..3] OF INT:= [120, 360,0];
+	CamPosD90 : ARRAY[1..3] OF INT:= [120, 360,90];
+	RotPosN90 : ARRAY[1..3] OF INT:= [120, 360,-90];
+	RotPosfar : ARRAY[1..3] OF INT:= [150, 417,-90];
+	RotPosNear : ARRAY[1..3] OF INT:= [73, 417,-90];
+	RotPosNearHead : ARRAY[1..3] OF INT:= [90, 417,-90];
+	RotPosReturn : ARRAY[1..3] OF INT:= [120, 360,-90];
+	DonePos : ARRAY[1..3] OF INT:= [60, 300,0];
+	lightOutput1 AT %Q* : BOOL;
+	
+	fbPressTimeout : TON;
+	fbWait : TON;
+	
+	
+	subSeqResponse: ITF_Response; //Response from sub sequense
+	
+	legomanNumber : UINT := 0;
+	
+	fbWriteImage : FB_VN_WriteImage;
+	nSaveImage   : USINT;
+	ipSaveImage  : ITcVnImage;
+	sSaveBase    : STRING(255);
+	sSavePath    : STRING(255);
+	
+	fbClock : Tc2_Utilities.FB_LocalSystemTime;;
+	fbMakeDir : FB_CreateDir;
+	sFolder   : T_MaxString;
+	fbCsvOpen       : FB_FileOpen;
+	fbCsvWrite      : FB_FileWrite;
+	fbCsvClose      : FB_FileClose;
+	hCsv            : UINT;
+	sCsvRow         : STRING(255);
+	bCsvHasHeader   : BOOL;
+	bCsvWriteFailed : BOOL;
+	
+	nStartTime  : ULINT;
+	nEndTime    : ULINT;
+	nCycleMs    : ULINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[//Must be ready before other FB's are called
+IF NOT fbXplanarSystem.Update() THEN
+	RETURN;
+END_IF
+	//fbDemo.ConerAlign();
+seq.entry:= seq.step<>seq.stepPrev;
+seq.stepPrev:= seq.step;
+
+fbPressTimeout(
+    IN := seq.step = 240,
+    PT := T#40S
+);
+
+fbStartButton(CLK := bStartButton);
+
+IF fbStartButton.Q AND (seq.step = 100) THEN
+    starting := TRUE;
+END_IF
+
+fbClock(bEnable := TRUE, dwCycle := 1);
+
+CASE seq.step OF
+	0: // Init
+    IF seq.entry THEN
+        GvlXplanar.fbXplanarSystem.Starting(init := TRUE);
+    END_IF
+
+    subSeqResponse := GvlXplanar.fbXplanarSystem.Starting();
+
+    IF subSeqResponse.Done THEN
+        seq.step := 10;
+
+    ELSIF subSeqResponse.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := subSeqResponse.ErrorId;
+        seq.errorText := subSeqResponse.ErrorText;
+        seq.step := 900;
+    END_IF
+	10: // Initialize C and Z
+    IF seq.entry THEN
+        GvlXplanar.afbMovers[1].MoveC(0, 0.0, 0, 0);
+        GvlXplanar.afbMovers[1].MoveZ(0, 2.6, 0);
+		GvlXplanar.afbMovers[1].MoveA(0, 0, 0);
+		GvlXplanar.afbMovers[1].MoveB(0, 0, 0);
+
+        seq.step := 100;
+    END_IF
+	100:
+    lightOutput1 := TRUE;
+
+    IF seq.entry THEN
+        aborting := FALSE;
+    END_IF
+
+    IF aborting THEN
+        seq.step := 110;
+    ELSIF bStartButton THEN
+        seq.step := 150;
+    ELSIF startFreeMove THEN
+        startFreeMove := FALSE;
+        seq.step := 179;
+    END_IF
+		
+	110: //Abort
+		IF seq.entry THEN
+			GvlXplanar.fbXplanarSystem.Aborting(init:= TRUE);
+		END_IF
+		
+		response:= GvlXplanar.fbXplanarSystem.Aborting();
+		
+		IF response.Done THEN
+			seq.step:= 100;
+		ELSIF response.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= response.ErrorId;
+			seq.errorText:= response.ErrorText;
+			seq.step:= 900;
+		END_IF
+		
+		
+	150: //Start
+		IF seq.entry THEN
+			GvlXplanar.fbXplanarSystem.Starting(init:= TRUE);
+		END_IF
+		
+		response:= GvlXplanar.fbXplanarSystem.Starting();	
+		
+		IF response.Done THEN
+			seq.step:= 100;
+		ELSIF response.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= response.ErrorId;
+			seq.errorText:= response.ErrorText;
+			seq.step:= 900;
+		END_IF	
+	179: // strighten legoman
+	IF seq.entry THEN
+    nStartTime := Tc2_System.F_GetSystemTime();
+	END_IF
+
+	lightOutput1 := FALSE;
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+	IF response.Done THEN
+        seq.step := 180;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+180: // strighten legoman
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosN90,
+		Acceleration := lrAcceleration
+    );
+	IF response.Done THEN
+        seq.step := 181;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	181: // strighten legoman far
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosfar,
+		Acceleration := lrAcceleration
+    );
+	IF response.Done THEN
+        seq.step := 182;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	182: // strighten legoman far
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosNearHead,
+		Acceleration := 100
+    );
+	IF response.Done THEN
+        seq.step := 183;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	183: // strighten legoman far
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosfar,
+		Acceleration := 100
+    );
+	IF response.Done THEN
+        seq.step := 184;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	184: // strighten legoman far
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosReturn,
+		Acceleration := lrAcceleration
+    );
+	IF response.Done THEN
+        seq.step := 190;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+190:	
+response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        // seq.step := 220; 
+		seq.step := 200; //move stright to vision cheak
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+200: // Move to start position
+
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD90,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        // seq.step := 220; 
+		legomanNumber := legomanNumber + 1;
+		seq.step := 270; //move stright to vision cheak
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+210:
+response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+		seq.step := 220;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+220: // Move to pressing position
+
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := pressPos,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 230;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+
+230: // Request pressing from CX9240
+
+    GVL_Press.PressDone := FALSE;
+    GVL_Press.StartPress := TRUE;
+
+    seq.step := 240;
+
+
+240: // Wait for pressing and retraction
+
+    IF fbPressTimeout.Q THEN
+
+        seq.errorStep := seq.step;
+        seq.errorText := 'Press timeout';
+        seq.step := 900;
+
+    ELSIF GVL_Press.PressDone
+        AND NOT GVL_Press.StartPress THEN
+		GvlXplanar.afbMovers[1].MoveZ(0,2.6, 0);
+		GvlXplanar.afbMovers[1].MoveA(0, 0, 0);
+		GvlXplanar.afbMovers[1].MoveB(0, 0, 0);    
+        GVL_Press.PressDone := FALSE;
+        seq.step := 250;
+
+    END_IF
+
+
+250: // Pressing completed
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 260;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+260: // Pressing completed
+	response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD90,
+		Acceleration := lrAcceleration
+    );
+	
+    IF response.Done THEN
+    GvlXplanar.afbMovers[1].MoveZ(0,2.6, 0);
+	GvlXplanar.afbMovers[1].MoveA(0, 0, 0);
+	GvlXplanar.afbMovers[1].MoveB(0, 0, 0);    
+	seq.step := 270;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	
+270: // Press vision check
+    IF seq.entry THEN
+        GVL_Vision.bExecute := TRUE;
+    END_IF
+
+    IF (NOT GVL_Vision.bExecute) AND GVL_Vision.bDone THEN
+        IF GVL_Vision.bLegoConnected AND GVL_Vision.bLegoDetected THEN
+            seq.step := 275;
+        ELSIF (NOT GVL_Vision.bLegoConnected) AND GVL_Vision.bLegoDetected THEN
+            seq.step := 210;
+        ELSE
+            seq.step := 900;
+        END_IF
+    ELSIF (NOT GVL_Vision.bExecute) AND GVL_Vision.bError THEN
+        seq.step := 900;
+    END_IF
+
+275: // Head rotation vision check
+    IF seq.entry THEN
+        GVL_HeadRotate.bTriggerPhoto := TRUE;
+    END_IF
+
+    IF (NOT GVL_HeadRotate.bTriggerPhoto) AND GVL_Vision.bDone AND GVL_HeadRotate.bDone THEN
+        IF GVL_HeadRotate.bHeadAligned AND GVL_HeadRotate.bFaceDetected THEN
+            seq.step := 500;
+        ELSIF GVL_HeadRotate.bHeadDetected THEN
+            GVL_Rot.Angle := -GVL_HeadRotate.lrMotorRotateDeg;
+            seq.step := 280;
+        ELSE
+            seq.step := 900;
+        END_IF
+    ELSIF (NOT GVL_HeadRotate.bTriggerPhoto) AND (GVL_Vision.bError OR GVL_HeadRotate.bError) THEN
+        seq.step := 900;
+    END_IF
+	
+280: // Move to CamPosD0
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 281;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+281: // Align the mover
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosN90,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 282;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+282: // Move to the approach position
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosfar,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 283;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+283: // Move into position, then request rotation by GVL_Rot.Angle
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosNear,
+		Acceleration := 100
+    );
+
+    IF response.Done THEN
+        IF GVL_Rot.StartRot THEN
+            seq.errorStep := seq.step;
+            seq.errorText := 'Previous rotation request is still pending';
+            seq.step := 900;
+        ELSE
+            GVL_Rot.RotDone := FALSE;
+            GVL_Rot.StartRot := TRUE;
+            seq.step := 286;
+        END_IF
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+286: // Hold position until motor 2 acknowledges and completes rotation
+    IF GVL_Rot.RotDone AND NOT GVL_Rot.StartRot THEN
+        GVL_Rot.RotDone := FALSE;
+        seq.step := 284;
+    END_IF
+
+284: // Move away from the rotation position
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosfar,
+		Acceleration := 100
+    );
+
+    IF response.Done THEN
+        seq.step := 285;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+285: // Move to the return position, then return to camera to verify alignment
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := RotPosReturn,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 250;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+500: // Return to CamPosD0
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := CamPosD0,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+        seq.step := 501;
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+	
+
+
+501:
+    response := fbDemo.FreeMove_1(
+        Init := seq.entry,
+        Cord := DonePos,
+		Acceleration := lrAcceleration
+    );
+
+    IF response.Done THEN
+		nEndTime := Tc2_System.F_GetSystemTime();
+		nCycleMs := (nEndTime - nStartTime) / 10000;
+		
+		
+        IF sFolder = '' THEN
+            nSaveImage := 0; // First figure after restart: create the run folder
+        ELSE
+            nSaveImage := 1;
+        END_IF
+        seq.step := 502;
+
+    ELSIF response.Error THEN
+        seq.errorStep := seq.step;
+        seq.errorId := response.ErrorId;
+        seq.errorText := response.ErrorText;
+        seq.step := 900;
+    END_IF
+
+502:
+    IF nSaveImage = 0 THEN
+        IF (sFolder = '') AND fbClock.bValid THEN
+            sFolder := CONCAT('C:\LegoImages\Run_', WORD_TO_STRING(fbClock.systemTime.wYear));
+            sFolder := CONCAT(sFolder, CONCAT('-', WORD_TO_STRING(fbClock.systemTime.wMonth)));
+            sFolder := CONCAT(sFolder, CONCAT('-', WORD_TO_STRING(fbClock.systemTime.wDay)));
+            sFolder := CONCAT(sFolder, CONCAT('_', WORD_TO_STRING(fbClock.systemTime.wHour)));
+            sFolder := CONCAT(sFolder, CONCAT('-', WORD_TO_STRING(fbClock.systemTime.wMinute)));
+            sFolder := CONCAT(sFolder, CONCAT('-', WORD_TO_STRING(fbClock.systemTime.wSecond)));
+        END_IF
+
+        IF sFolder <> '' THEN
+            fbMakeDir(sNetId := '', sPathName := sFolder, bExecute := TRUE);
+
+            IF NOT fbMakeDir.bBusy THEN
+                IF fbMakeDir.bError THEN
+                    seq.errorStep := 502;
+                    seq.errorId := fbMakeDir.nErrId;
+                    seq.errorText := CONCAT('Could not create folder ', sFolder);
+                    sFolder := '';
+                    seq.step := 900;
+                ELSE
+                    nSaveImage := 1;
+                END_IF
+
+                fbMakeDir(bExecute := FALSE);
+            END_IF
+        END_IF
+
+    ELSE
+        CASE nSaveImage OF
+            1:
+                sSaveBase := CONCAT(sFolder, '\Lego_');
+                sSaveBase := CONCAT(sSaveBase, UINT_TO_STRING(legomanNumber));
+                ipSaveImage := Vison.fbPressVision.ipResult;
+                sSavePath := CONCAT(sSaveBase, '_press.png');
+
+            2:
+                ipSaveImage := Vison.fbPressVision.ipBinary;
+                sSavePath := CONCAT(sSaveBase, '_binary.png');
+
+            3:
+                ipSaveImage := Vison.fbHeadRotateVision.ipHeadResult;
+                sSavePath := CONCAT(sSaveBase, '_head.png');
+
+            4:
+                ipSaveImage := Vison.fbHeadRotateVision.ipFaceMask;
+                sSavePath := CONCAT(sSaveBase, '_face.png');
+        END_CASE
+
+        IF ipSaveImage = 0 THEN
+            seq.errorStep := 502;
+            seq.errorText := CONCAT('Missing image for ', sSavePath);
+            seq.step := 900;
+        ELSE
+            fbWriteImage(
+                ipImage := ipSaveImage,
+                sFilePath := sSavePath,
+                bWrite := TRUE
+            );
+
+            IF NOT fbWriteImage.bBusy THEN
+                IF fbWriteImage.bError THEN
+                    seq.errorStep := 502;
+                    seq.errorId := fbWriteImage.nErrorId;
+                    seq.errorText := CONCAT('Could not save ', sSavePath);
+                    seq.step := 900;
+                ELSIF nSaveImage = 4 THEN
+    sCsvRow := UINT_TO_STRING(legomanNumber);
+    sCsvRow := CONCAT(sCsvRow, ',');
+    sCsvRow := CONCAT(sCsvRow, LREAL_TO_STRING(Vison.fbPressVision.fCurrentDeviationPercent));
+    sCsvRow := CONCAT(sCsvRow, ',');
+    sCsvRow := CONCAT(sCsvRow, LREAL_TO_STRING(Vison.fbHeadRotateVision.fFaceAngleDeg));
+   	sCsvRow := CONCAT(sCsvRow, ',');
+	sCsvRow := CONCAT(sCsvRow, ULINT_TO_STRING((nCycleMs + 5) / 1000));
+	sCsvRow := CONCAT(sCsvRow, '.');
+	sCsvRow := CONCAT(sCsvRow, RIGHT(CONCAT('0', ULINT_TO_STRING(((nCycleMs + 5) / 10) MOD 100)), 2));
+ 	sCsvRow := CONCAT(sCsvRow, '$R$N');
+
+    IF NOT bCsvHasHeader THEN
+        sCsvRow := CONCAT('LegoManNumber,PressDeviation_pct,HeadAngleDeviation_deg,CycleTime_s$R$N', sCsvRow);
+    END_IF
+
+    nSaveImage := 5;
+	    ELSIF nSaveImage = 5 THEN
+        fbCsvOpen(
+            sNetId := '',
+            sPathName := CONCAT(sFolder, '\Results.csv'),
+            nMode := FOPEN_MODEAPPEND OR FOPEN_MODEBINARY,
+            ePath := PATH_GENERIC,
+            bExecute := TRUE
+        );
+
+        IF NOT fbCsvOpen.bBusy THEN
+            IF fbCsvOpen.bError THEN
+                seq.errorStep := 502;
+                seq.errorId := fbCsvOpen.nErrId;
+                seq.errorText := 'Could not open Results.csv';
+                seq.step := 900;
+            ELSE
+                hCsv := fbCsvOpen.hFile;
+                nSaveImage := 6;
+            END_IF
+            fbCsvOpen(bExecute := FALSE);
+        END_IF
+
+    ELSIF nSaveImage = 6 THEN
+        fbCsvWrite(
+            sNetId := '',
+            hFile := hCsv,
+            pWriteBuff := ADR(sCsvRow),
+            cbWriteLen := INT_TO_UDINT(LEN(sCsvRow)),
+            bExecute := TRUE
+        );
+
+        IF NOT fbCsvWrite.bBusy THEN
+            bCsvWriteFailed := fbCsvWrite.bError
+                OR (fbCsvWrite.cbWrite <> INT_TO_UDINT(LEN(sCsvRow)));
+
+            IF bCsvWriteFailed THEN
+                seq.errorStep := 502;
+                seq.errorId := fbCsvWrite.nErrId;
+                seq.errorText := 'Could not write complete row to Results.csv';
+            ELSE
+                bCsvHasHeader := TRUE;
+            END_IF
+
+            fbCsvWrite(bExecute := FALSE);
+            nSaveImage := 7;
+        END_IF
+
+    ELSIF nSaveImage = 7 THEN
+        fbCsvClose(sNetId := '', hFile := hCsv, bExecute := TRUE);
+
+        IF NOT fbCsvClose.bBusy THEN
+            IF bCsvWriteFailed THEN
+                seq.step := 900;
+            ELSIF fbCsvClose.bError THEN
+                seq.errorStep := 502;
+                seq.errorId := fbCsvClose.nErrId;
+                seq.errorText := 'Could not close Results.csv';
+                seq.step := 900;
+            ELSE
+                seq.step := 110;
+            END_IF
+            fbCsvClose(bExecute := FALSE);
+        END_IF
+                ELSE
+                    nSaveImage := nSaveImage + 1;
+                END_IF
+
+                fbWriteImage(
+                    ipImage := ipSaveImage,
+                    sFilePath := sSavePath,
+                    bWrite := FALSE
+                );
+            END_IF
+        END_IF
+    END_IF
+
+900: //Error
+	lightOutput1 := FALSE;
+		IF seq.errorStep=110 AND NOT aborting THEN
+			seq.step:= 100;
+		ELSIF seq.errorStep=150 AND NOT starting THEN
+			seq.step:= 100;
+		END_IF
+END_CASE
+
+
+//Xplanar basics
+fbXplanarSystem.Update();
+
+fbMover(uiMoverNo:= 1);
+fbMover.Update();
+
+IF bGetOids THEN
+	bGetOids:= FALSE;
+	F_UpdateOidText();
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

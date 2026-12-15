@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <Task Name="VisionTask" Id="{cc86807a-2684-4fdf-afe7-fd2547ee8882}">
+    <!--CycleTime in micro seconds.-->
+    <CycleTime>3000</CycleTime>
+    <Priority>12</Priority>
+    <PouCall>
+      <Name>Vison</Name>
+    </PouCall>
+    <TaskFBGuid>{64632bd2-a512-4b0c-b5cc-31f5cbdddcf5}</TaskFBGuid>
+    <Fb_init>{730ea67a-5d20-43d6-946e-30e62891933b}</Fb_init>
+    <Fb_exit>{7b69acd0-c628-4421-a43f-65365889197e}</Fb_exit>
+    <CycleUpdate>{9cf39d6e-5557-478a-87b2-2bc4de787497}</CycleUpdate>
+    <PostCycleUpdate>{a9483022-5cc2-4081-80e7-c2c6414359b6}</PostCycleUpdate>
+  </Task>
+</TcPlcObject>

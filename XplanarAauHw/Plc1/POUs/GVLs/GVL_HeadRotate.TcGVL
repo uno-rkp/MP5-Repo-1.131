@@ -1,0 +1,73 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="GVL_HeadRotate" Id="{d4000001-1111-4444-8888-000000000001}">
+    <Declaration><![CDATA[// v1.2 Lego Head Alignment (Separate HeadRotateVision FB, Direct Pixel ROI) & Motor Rotation Degrees (3.077x)
+VAR_GLOBAL
+	// Trigger controls (one-shot auto-cleared by Vison)
+	bTriggerPhoto        : BOOL  := FALSE; // Capture a fresh photo and run HeadRotateVision
+	bExecute             : BOOL  := FALSE; // Re-run HeadRotateVision on the last captured photo (for live ROI tuning)
+
+	// Direct pixel-coordinate Head ROI on camera picture (0 = full remaining width/height)
+	bEnableHeadInspect   : BOOL  := TRUE;  // Auto-run HeadRotateVision on every new captured photo
+	nHeadRoiX            : UDINT := 290;   // Head ROI top-left X pixel in picture coordinates
+	nHeadRoiY            : UDINT := 160;   // Head ROI top-left Y pixel in picture coordinates
+	nHeadRoiW            : UDINT := 425;   // Head ROI width in px (0 = use full remaining image width)
+	nHeadRoiH            : UDINT := 370;   // Head ROI height in px (0 = use full remaining image height)
+
+	// Head & HSV face segmentation tuning
+	lrHeadDiameterMm     : LREAL := 10.5;  // Physical Lego head diameter (mm)
+	fHeadInsetXPct       : LREAL := 3.0;   // Horizontal inset (% per side) inside detected head bbox
+	fHeadInsetYPct       : LREAL := 10.0;  // Vertical inset (% top/bottom) inside detected head bbox
+	fHeadColorTol        : LREAL := 120.0;  // HSV skin tolerance knob (H +/- 0.35*tol, S >= S_bg - 1.7*tol)
+	fMinFaceBlobArea     : LREAL := 200.0;  // Minimum single face feature blob area (px^2)
+	fMinFaceTotalArea    : LREAL := 1000.0; // Minimum total face area (px^2) to declare bFaceDetected
+	fHeadAlignTolPct     : LREAL := 15.0;  // Allowed +/- % of head radius offset from head center
+	fHeadRotGain         : LREAL := 1.0;   // Gain multiplier on cylindrical arcsin angle
+	fMaxStepHeadDeg      : LREAL := 90.0;  // Max single-shot head rotation correction (deg)
+	bInvertFaceAngle     : BOOL  := FALSE; // Flip sign if camera X+ maps opposite to positive head rotation
+
+	// Motor gearing & degrees calculation (360 deg = 1 motor rotation; 3.077 motor rotations = 1 head rotation)
+	lrGearRatio          : LREAL := 2.296; // Motor rotations per 1 Lego head rotation (1107.72 motor deg per 360 head deg)
+	bInvertMotorDir      : BOOL  := FALSE; // Flip motor rotation sign
+	lrBlindSearchDeg     : LREAL := 120.0; // Head rotation step (deg) when face is turned away (bFaceDetected = FALSE)
+	lrMinRotateDeg       : LREAL := 1.0;   // Minimum head nudge (deg) when outside tolerance
+
+	// Saved rotation outputs (updated on every HeadRotateVision run)
+	lrPlannedHeadDeg     : LREAL := 0.0;   // Required Lego head rotation (deg): 0 if aligned, correction or blind step otherwise
+	lrMotorRotateDeg     : LREAL := 0.0;   // Required motor rotation (deg) = lrPlannedHeadDeg * lrGearRatio (sign-adjusted)
+	lrMotorRotations     : LREAL := 0.0;   // Required motor rotations = lrMotorRotateDeg / 360.0
+
+	// Live HeadRotateVision status & measurements
+	bDone                : BOOL       := FALSE;
+	bError               : BOOL       := FALSE;
+	nLastHr              : DINT       := 0;
+	sStatusText          : STRING(80) := 'Idle';
+	bHeadDetected        : BOOL       := FALSE;
+	bFaceDetected        : BOOL       := FALSE;
+	bHeadAligned         : BOOL       := FALSE;
+	nActiveRoiX          : UDINT      := 0;
+	nActiveRoiY          : UDINT      := 0;
+	nActiveRoiW          : UDINT      := 0;
+	nActiveRoiH          : UDINT      := 0;
+	nHeadXMin            : UDINT      := 0;
+	nHeadYMin            : UDINT      := 0;
+	nHeadWidthPx         : UDINT      := 0;
+	nHeadHeightPx        : UDINT      := 0;
+	fHeadCenterX         : LREAL      := 0.0;
+	fHeadCenterY         : LREAL      := 0.0;
+	fHeadMmPerPx         : LREAL      := 0.0;
+	fHeadBgH             : LREAL      := 0.0;
+	fHeadBgS             : LREAL      := 0.0;
+	fHeadBgV             : LREAL      := 0.0;
+	nFaceFeatureCount    : UDINT      := 0;
+	fFaceAreaPx          : LREAL      := 0.0;
+	fFaceCenterX         : LREAL      := 0.0;
+	fFaceCenterY         : LREAL      := 0.0;
+	fFaceOffsetPx        : LREAL      := 0.0;
+	fFaceOffsetMm        : LREAL      := 0.0;
+	fFaceOffsetPct       : LREAL      := 0.0;
+	fFaceAngleDeg        : LREAL      := 0.0;
+	fCorrectionHeadDeg   : LREAL      := 0.0;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

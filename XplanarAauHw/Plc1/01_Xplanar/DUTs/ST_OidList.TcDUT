@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_OidList" Id="{650cf777-f7fd-43f1-bdaa-f19f63a51aa6}">
+    <Declaration><![CDATA[///Object list
+TYPE ST_OidList :
+STRUCT
+	uiObjects: UINT; //No of objects in list
+	arrObjects: ARRAY[1..xplanarParam.cuiObjectListMax] OF ST_OidListEntry; //Object list
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

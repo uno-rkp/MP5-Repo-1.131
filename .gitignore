@@ -1,0 +1,41 @@
+# TwinCAT 3 archives & vendor compiled libraries (resolved locally by TwinCAT XAE)
+*.tnzip
+*.tpzip
+_Libraries/
+
+# TwinCAT build, boot & compile artifacts
+_Boot/
+_CompileInfo/
+_Deployment/
+*.tpy
+*.tpi
+*.tpv
+*.LineIDs.dbg
+*.compileinfo
+*.project.user
+*.tsproj.bak
+*.plcproj.bak
+*.xti.bak
+*.bak
+*.orig
+
+# Visual Studio / TwinCAT XAE IDE files
+.vs/
+*.suo
+*.user
+*.sln.iml
+*.vssscc
+*.vspscc
+*.ncb
+*.sdf
+*.opensdf
+
+# Runtime exports & logs
+LegoImages/
+Results.csv
+*.log
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

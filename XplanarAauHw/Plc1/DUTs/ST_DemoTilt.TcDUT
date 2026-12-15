@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_DemoTilt" Id="{74341f0f-738f-4993-a88e-992b71a556d6}">
+    <Declaration><![CDATA[TYPE ST_DemoTilt :
+STRUCT
+	lrStart: LREAL; //Start tilt at trackposition
+	lrEnd: LREAL; //End tilt at trackposition
+	lrA: LREAL; //Tilt A
+	lrB: LREAL; //Tilt B
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

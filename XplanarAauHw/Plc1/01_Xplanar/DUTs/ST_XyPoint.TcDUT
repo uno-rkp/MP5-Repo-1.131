@@ -1,0 +1,8 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_XyPoint" Id="{e53f6a54-9a59-4617-833d-056c9718acc7}">
+    <Declaration><![CDATA[///Track point (x, y)
+TYPE ST_XyPoint : ARRAY[0..1] OF LREAL:= [-1,-1]; END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

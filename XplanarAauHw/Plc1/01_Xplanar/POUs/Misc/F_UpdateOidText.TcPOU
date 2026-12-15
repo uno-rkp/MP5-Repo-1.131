@@ -1,0 +1,32 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="F_UpdateOidText" Id="{6a98ea04-8914-4e36-8f4a-72dc9fb2b3e9}" SpecialFunc="None">
+    <Declaration><![CDATA[///Get oids env. tracks and movers
+FUNCTION F_UpdateOidText : bool
+VAR
+	objectInfo: PlanarObjectInfo;
+	x: UINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[GvlXplanar.stObjectList.uiObjects:= 1;
+objectInfo:= fbEnvironment.GetPlanarObjectInfo();
+stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].udiOid:= objectInfo.Id;
+stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].sObject:= 'E';
+
+FOR x:= 1 TO xplanarParam.cuiNoTracks DO
+	GvlXplanar.stObjectList.uiObjects:= GvlXplanar.stObjectList.uiObjects+ 1;
+	objectInfo:= GvlXplanar.afbTracks[x].GetPlanarObjectInfo();
+	stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].udiOid:= objectInfo.Id;
+	stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].sObject:= Tc2_Standard.CONCAT(STR1:= 'T', STR2:= TO_STRING(x));
+END_FOR
+
+FOR x:= 1 TO xplanarParam.cuiNoMovers DO
+	GvlXplanar.stObjectList.uiObjects:= GvlXplanar.stObjectList.uiObjects+ 1;
+	objectInfo:= GvlXplanar.afbMovers[x].GetPlanarObjectInfo();
+	stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].udiOid:= objectInfo.Id;
+	stObjectList.arrObjects[GvlXplanar.stObjectList.uiObjects].sObject:= Tc2_Standard.CONCAT(STR1:= 'M', STR2:= TO_STRING(x));
+END_FOR]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

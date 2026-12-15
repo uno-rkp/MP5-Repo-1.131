@@ -1,0 +1,20 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_SeqCommand" Id="{4812f461-4619-4a91-92e8-46e532b60870}">
+    <Declaration><![CDATA[//Control signale for object
+TYPE ST_SeqCommand :
+STRUCT
+	Execute: BOOL; //Execute function (rising edge)
+	Busy: BOOL; //Function busy
+	Done: BOOL; //Function done
+	Active: BOOL; //Function active
+	Error: BOOL; //Function failed
+	ErrorId: UDINT; //Error code
+	sError: STRING; //Error text
+	Aborted: BOOL; //Function aborted by another function
+	Reset: BOOL; //Reset function
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

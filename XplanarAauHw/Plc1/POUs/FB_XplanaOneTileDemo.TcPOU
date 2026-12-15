@@ -1,0 +1,570 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_XplanaOneTileDemo" Id="{d1eb9fe2-e862-4384-a13d-9396aa404eef}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_XplanaOneTileDemo
+VAR_INPUT
+END_VAR
+VAR_OUTPUT
+END_VAR
+VAR
+
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Method Name="Demo_1" Id="{78504e95-426f-463e-800c-a2b09eb53831}">
+      <Declaration><![CDATA[///Abort and reset all
+//Never goto error step, always finih all steps
+
+METHOD Demo_1 : ITF_Response
+VAR_INPUT
+	Init: BOOL:= TRUE; //Init sequense
+END_VAR
+VAR_INST
+	seq: ST_SeqData; //Sequence data
+	response: FB_Response; //Metode response
+	subSeqRespunse: ITF_Response; //Response from sub sequense
+	
+ 	busy: BOOL; //Sum flag
+	done: BOOL; //Sum flag
+	error: BOOL; //Sum flag
+	errorItem: UINT; //Error item eg. Mover or Track no
+	disabled: BOOL; //Sum flag (All disabled)
+	removed: BOOL; //Sum flag (All removed from group)
+	
+	constraint: DynamicConstraint_PathXY; //Mover dynamics
+	moverPosition: Tc3_Physics.PositionXYC; //Temp pos
+	moveToPositionOptions: ST_MoveToPositionOptions; //Free move options
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedbacks
+	//trackFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar tracks feedback
+	moveOnTrackOptions: Tc3_Mc3PlanarMotion.ST_MoveOnTrackOptions;
+	moveOnTrackDyn: DynamicConstraint_PathXY; //Move on track dynamics
+	leaveTrackOptions: ST_LeaveTrackOptions; //Leave track options
+	moveCOptions: Tc3_Mc3PlanarMotion.ST_MoveCOptions; //Move C options
+	moveCConstraint: Tc3_Physics.DynamicConstraint_Coordinates; //Move C dynamic
+	moveZConstraint: Tc3_Physics.DynamicConstraint_Coordinates; //Move C dynamic
+	targetPosition: PositionXYC; //Target position
+	optionsLeaveTrack: ST_LeaveTrackOptions; //Leave track options
+	joinTrackOptions: Tc3_Mc3PlanarMotion.ST_JoinTrackOptions; //Mover options
+	timeout: Tc2_Standard.TON; //Timeout timer
+	
+	pos: Tc3_Physics.PositionXY; //Track position
+	arrCornerPositions: ARRAY[0..4] OF ST_DemoTilt:=[(), (lrA:= 2.5, lrB:=2.5), (lrA:= 2.5, lrB:=-2.5), (lrA:= -2.5, lrB:=-2.5), (lrA:= -2.5, lrB:=2.5)]; //Tilt positions for all corners
+	ConstraintZ: Tc3_Physics.DynamicConstraint_Coordinates; //Dynamic for move with tilt at corners
+	ConstraintAB: Tc3_Physics.DynamicConstraint_Coordinates; //Dynamic for move with tilt at corners
+	uiTilt: UINT; //In tilt area if >0
+	
+	z, x: UINT;
+	turns: UDINT;
+END_VAR
+VAR
+	i: UINT; //Loop var
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF Init THEN
+	seq.step:= 0;
+END_IF
+
+seq.entry:= seq.step<>seq.stepPrev;
+seq.stepPrev:= seq.step;
+
+CASE seq.step OF
+	0: //Init
+		IF seq.entry THEN
+			seq.stepText:= 'Init';
+			
+			errorItem:= 0;
+			seq.errorStep:= -1;
+			seq.errorId:= 0;
+			seq.errorText:= '';
+			response.InitAll();
+			response.Busy:= TRUE;
+			
+			pos.SetValuesXY(x:= 60, y:= 130);
+			arrCornerPositions[1].lrStart:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			pos.SetValuesXY(x:= 60, y:= 240);
+			arrCornerPositions[1].lrEnd:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+		
+			pos.SetValuesXY(x:= 130, y:= 180);
+			arrCornerPositions[2].lrStart:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			pos.SetValuesXY(x:= 180, y:= 180);
+			arrCornerPositions[2].lrEnd:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			
+			pos.SetValuesXY(x:= 180, y:= 110);
+			arrCornerPositions[3].lrStart:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			pos.SetValuesXY(x:= 180, y:= 60);
+			arrCornerPositions[3].lrEnd:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			
+			pos.SetValuesXY(x:= 110, y:= 60);
+			arrCornerPositions[4].lrStart:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+			pos.SetValuesXY(x:= 60, y:= 60);
+			arrCornerPositions[4].lrEnd:= GvlXplanar.afbTracks[1].GetArcLengthClosestTo(geometry:= pos);
+		END_IF
+		
+		IF GvlXplanar.afbMovers[1].MCTOPLC.STD.State=MC_PLANAR_STATE.Enabled THEN
+			seq.step:= 30;
+		ELSE
+			seq.step:= 10;
+		END_IF;
+	
+	10: //Abort to clean up
+		IF seq.entry THEN
+			GvlXplanar.fbXplanarSystem.Aborting(init:= TRUE);
+		END_IF
+		
+		subSeqRespunse:= GvlXplanar.fbXplanarSystem.Aborting();
+		
+		IF subSeqRespunse.Done THEN
+			seq.step:= 20;
+		ELSIF subSeqRespunse.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= subSeqRespunse.ErrorId;
+			seq.errorText:= subSeqRespunse.ErrorText;
+			seq.step:= 900;
+		END_IF
+		
+	20: //Start -> mover enabled
+		IF seq.entry THEN
+			GvlXplanar.fbXplanarSystem.Starting(init:= TRUE);
+		END_IF
+		
+		subSeqRespunse:= GvlXplanar.fbXplanarSystem.Starting();
+		
+		IF subSeqRespunse.Done THEN
+			IF ABS(LREAL_TO_DINT(GvlXplanar.afbMovers[1].MCTOPLC.ACT.ActPos.C)) MOD 360>10 THEN
+				seq.step:= 25;
+			ELSE
+				seq.step:= 30;
+			END_IF
+			
+		ELSIF subSeqRespunse.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= subSeqRespunse.ErrorId;
+			seq.errorText:= subSeqRespunse.ErrorText;
+			seq.step:= 900;
+		END_IF
+		
+	25: //Restore 0 deg
+		IF seq.entry THEN
+			moveCConstraint.SetLimit(Coordinate:= Tc3_Physics.GVL.Coord_Mcs_C1, V:= 1000, A:= 1000, D:= 1000, J:= 5000);
+			turns:= REAL_TO_UDINT(GvlXplanar.afbMovers[1].MCTOPLC.ACT.ActPos.c/360.0);
+			GvlXplanar.afbMovers[1].MoveC(
+				commandFeedback:= moverFeedback,
+				targetPosition:= UDINT_TO_REAL(turns)*360.0,
+				constraint:= moveCConstraint,
+				options:= 0);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 30;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	30: //Goto start track
+		IF seq.entry THEN
+			joinTrackOptions.useOrientation:= TRUE;
+			GvlXplanar.afbTracks[1].GetPositionAt(arcLength:= 0, position:= moverPosition);
+			GvlXplanar.afbMovers[1].MoveToPosition(
+					commandFeedback:= moverFeedback, 
+					targetPosition:= moverPosition, 
+					constraint:= 0, 
+					options:= moveToPositionOptions);			
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 40;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	40: //Join track
+		IF seq.entry THEN
+			joinTrackOptions.useOrientation:= TRUE;
+			GvlXplanar.afbMovers[1].JoinTrack(
+				commandFeedback:= moverFeedback,
+				targetTrack:= GvlXplanar.afbTracks[1],
+				constraint:= 0,
+				options:= joinTrackOptions);		
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 50;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	50://Move on track
+		IF seq.entry THEN
+			moveOnTrackOptions.additionalTurns:= 2;
+			moveOnTrackOptions.direction:= Tc3_Mc3PlanarMotion.MC_DIRECTION.mcDirectionPositive;
+			moveOnTrackDyn.V:= 100;
+			GvlXplanar.afbMovers[1].MoveOnTrack(
+				commandFeedback:= moverFeedback,
+				targetTrack:= GvlXplanar.afbTracks[1],
+				targetPositionOnTrack:= 1,
+				constraint:= MoveOnTrackDyn,
+				options:= moveOnTrackOptions);	
+		END_IF
+
+		IF moverFeedback.Done THEN
+			seq.step:= 60;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		ELSIF uiTilt>0 THEN
+			seq.step:= 51;
+		END_IF
+		
+	51: //Tilt
+		IF seq.entry THEN
+			ConstraintZ.Clear();
+			ConstraintZ.AddLimit(Coordinate:= Tc3_Physics.Coord_Mcs_Z ,V:= 100, A:= 1000, D:= 2000, J:= 1000);
+			GvlXplanar.afbMovers[1].MoveZ(commandFeedback:= 0, targetPosition:= 5.5, constraint:= ConstraintZ);
+			ConstraintAB.Clear();
+			ConstraintAB.AddLimit(Coordinate:= Tc3_Physics.Coord_Mcs_A1 ,V:= 10, A:= 200, D:= 200, J:= 500);
+			ConstraintAB.AddLimit(Coordinate:= Tc3_Physics.Coord_Mcs_B1 ,V:= 10, A:= 200, D:= 200, J:= 500);
+			GvlXplanar.afbMovers[1].MoveA(commandFeedback:= 0, targetPosition:= arrCornerPositions[uiTilt].lrA, constraint:= ConstraintAB);
+			GvlXplanar.afbMovers[1].MoveB(commandFeedback:= 0, targetPosition:= arrCornerPositions[uiTilt].lrB, constraint:= ConstraintAB);
+		END_IF
+		
+		IF uiTilt<=0 THEN
+			seq.step:= 52;
+		END_IF
+		
+		
+		
+	52: //Tilt return
+		IF seq.entry THEN
+			GvlXplanar.afbMovers[1].MoveZ(commandFeedback:= 0, targetPosition:= 2, constraint:= ConstraintZ);
+			GvlXplanar.afbMovers[1].MoveA(commandFeedback:= 0, targetPosition:= 0, constraint:= ConstraintAB);
+			GvlXplanar.afbMovers[1].MoveB(commandFeedback:= 0, targetPosition:= 0, constraint:= ConstraintAB);
+		END_IF
+		
+		seq.step:= 53;		
+		
+		
+	53: //Move on track
+		IF moverFeedback.Done THEN
+			seq.step:= 60;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		ELSIF uiTilt>0 THEN
+			seq.step:= 51;
+		END_IF
+		
+		
+	60: //Leave track
+		IF seq.entry THEN
+			leaveTrackOptions.useOrientation:= TRUE;
+			MoverPosition.SetValuesXYC(x:= 120, y:= 120, c:= 0);
+			GvlXplanar.afbMovers[1].LeaveTrack(
+				commandFeedback:= moverFeedback,
+				targetPosition:= MoverPosition,
+				constraint:= 0,
+				options:= leaveTrackOptions);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 70;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+
+		
+	70: //Spin
+		IF seq.entry THEN
+			z:= 0;
+
+			moveCOptions.additionalTurns:= 25;
+			moveCOptions.direction:= Tc3_Mc3PlanarMotion.MC_DIRECTION.mcDirectionPositive;
+			moveCConstraint.SetLimit(Coordinate:= Tc3_Physics.GVL.Coord_Mcs_C1, V:= 6000, A:= 1000, D:= 1000, J:= 10000);
+			GvlXplanar.afbMovers[1].MoveC(
+				commandFeedback:= moverFeedback,
+				targetPosition:= 0,
+				constraint:= moveCConstraint,
+				options:= moveCOptions);
+		END_IF
+
+		IF moverFeedback.Done THEN
+			seq.step:= 80;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+
+	
+	80: //Move Z up
+		IF seq.entry THEN
+			//moveCConstraint.SetValuesVADJ(V:= 2000, A:= 10000, D:= 10000, J:= 1000000);
+			moveZConstraint.SetLimit(Coordinate:= Tc3_Physics.GVL.Coord_Mcs_Z, V:= 2000, A:= 10000, D:= 10000, J:= 1000000);
+			GvlXplanar.afbMovers[1].MoveZ(
+				commandFeedback:= moverFeedback,
+				targetPosition:= 5,
+				constraint:= moveZConstraint);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 90;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	90: //Move Z down
+		IF seq.entry THEN
+			GvlXplanar.afbMovers[1].MoveZ(
+				commandFeedback:= moverFeedback,
+				targetPosition:= 0.7,
+				constraint:= moveZConstraint);
+			z:= z+ 1;
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			IF z<15 THEN
+				seq.step:= 80;
+			ELSE
+				seq.step:= 100;
+			END_IF
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	100: //Move Z return
+		IF seq.entry THEN
+			GvlXplanar.afbMovers[1].MoveZ(
+				commandFeedback:= moverFeedback,
+				targetPosition:= 2,
+				constraint:= moveZConstraint);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 110;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+		
+		
+		
+	110: //Goto start cirk track
+		IF seq.entry THEN
+			joinTrackOptions.useOrientation:= TRUE;
+			GvlXplanar.afbTracks[2].GetPositionAt(arcLength:= 0, position:= moverPosition);
+			GvlXplanar.afbMovers[1].MoveToPosition(
+					commandFeedback:= moverFeedback, 
+					targetPosition:= moverPosition, 
+					constraint:= 0, 
+					options:= moveToPositionOptions);			
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 120;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	120: //Join cirk track
+		IF seq.entry THEN
+			joinTrackOptions.useOrientation:= TRUE;
+			GvlXplanar.afbMovers[1].JoinTrack(
+				commandFeedback:= moverFeedback,
+				targetTrack:= GvlXplanar.afbTracks[2],
+				constraint:= 0,
+				options:= joinTrackOptions);		
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 130;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+		
+	130://Move on cirk track
+		IF seq.entry THEN
+			moveOnTrackOptions.additionalTurns:= 15;
+			moveOnTrackOptions.direction:= Tc3_Mc3PlanarMotion.MC_DIRECTION.mcDirectionPositive;
+			MoveOnTrackDyn.SetValuesVADJ(V:= 1000, A:= 1000, D:= 500, J:=10000);
+			GvlXplanar.afbMovers[1].MoveOnTrack(
+				commandFeedback:= moverFeedback,
+				targetTrack:= GvlXplanar.afbTracks[2],
+				targetPositionOnTrack:= 1,
+				constraint:= MoveOnTrackDyn,
+				options:= moveOnTrackOptions);	
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 140;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	140: //Leave track
+		IF seq.entry THEN
+			leaveTrackOptions.useOrientation:= TRUE;
+			MoverPosition.SetValuesXYC(x:= 120, y:= 60, c:= 0);
+			GvlXplanar.afbMovers[1].LeaveTrack(
+				commandFeedback:= moverFeedback,
+				targetPosition:= MoverPosition,
+				constraint:= 0,
+				options:= leaveTrackOptions);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			seq.step:= 300;
+		ELSIF moverFeedback.Error THEN
+			seq.errorId:= moverFeedback.ErrorId;
+			seq.errorStep:= seq.step;
+			seq.step:= 900;
+		END_IF
+		
+	300: //Done
+		IF seq.entry THEN
+			seq.stepText:= 'Done';
+			response.Busy:= FALSE;
+			response.Done:= TRUE;
+		END_IF
+		//Init to leave step
+		
+		
+	900: //Error
+		IF seq.entry THEN
+			seq.stepText:= 'Error';
+			response.Busy:= FALSE;
+			response.Error:= TRUE;
+			response.ErrorId:= seq.errorId;
+			response.ErrorText:= seq.errorText;
+		END_IF
+		//Init to leave step
+END_CASE
+
+uiTilt:= 0;
+FOR x:= 1 TO 4 DO
+	IF (GvlXplanar.afbMovers[1].MCTOPLC.SETONTRACK.SetPos>=arrCornerPositions[x].lrStart AND GvlXplanar.afbMovers[1].MCTOPLC.SETONTRACK.SetPos<arrCornerPositions[x].lrEnd) THEN
+		uiTilt:= x;
+		EXIT;
+	END_IF
+END_FOR
+
+//Calls
+moverFeedback.Update();
+
+Demo_1:= response;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="FreeMove_1" Id="{7c4b5113-9cf3-4ff4-8a5a-1a1f71b7bced}">
+      <Declaration><![CDATA[METHOD FreeMove_1 : ITF_Response
+VAR_INPUT
+    Init : BOOL := FALSE;
+	Cord : ARRAY[1..3] OF INT;
+	Acceleration : LREAL;
+END_VAR
+VAR_INST
+    seq : ST_SeqData;
+    response : FB_Response;
+lrVelocity     : LREAL := 2000;
+lrDeceleration : LREAL := 10000;
+lrJerk         : LREAL := 200000;
+	ImgStep: LREAL := 52;
+	constraint : Tc3_Physics.DynamicConstraint_PathXY;	
+    moverPosition : Tc3_Physics.PositionXYC;
+    moveToPositionOptions : ST_MoveToPositionOptions;
+    moverFeedback : Tc3_Mc3PlanarMotion.MC_PlanarFeedback;
+	
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[// Reset sequence when initialization is requested
+IF Init THEN
+    seq.step := 0;
+END_IF
+
+// Detect when entering a new step
+seq.entry := seq.step <> seq.stepPrev;
+seq.stepPrev := seq.step;
+
+CASE seq.step OF
+
+    0: // Initialize
+        IF seq.entry OR Init THEN
+            response.InitAll();
+            response.Busy := TRUE;
+            seq.step := 10;
+        END_IF
+
+    10: // Move to point A (180, 420) far coner
+        IF seq.entry THEN
+			moverPosition.SetValuesXYC(
+            x := INT_TO_LREAL(Cord[1]),
+            y := INT_TO_LREAL(Cord[2]),
+            c := INT_TO_LREAL(Cord[3])
+        	);
+			
+			constraint.V := lrVelocity;
+			
+
+			constraint.V := lrVelocity;
+			constraint.A := Acceleration;
+			constraint.D := lrDeceleration;
+			constraint.J := lrJerk;
+            moveToPositionOptions.useOrientation := TRUE;
+
+            GvlXplanar.afbMovers[1].MoveToPosition(
+                commandFeedback := moverFeedback,
+                targetPosition := moverPosition,
+                constraint := constraint,
+                options := moveToPositionOptions
+            );
+        END_IF
+
+        IF moverFeedback.Done THEN
+			seq.step := 300;
+        ELSIF moverFeedback.Error THEN
+            seq.errorStep := seq.step;
+            seq.errorId := moverFeedback.ErrorId;
+            seq.step := 900;
+        END_IF
+
+		
+	300: // Finished
+        response.Busy := FALSE;
+        response.Done := TRUE;
+
+    900: // Error
+        response.Busy := FALSE;
+        response.Error := TRUE;
+        response.ErrorId := seq.errorId;
+END_CASE
+
+moverFeedback.Update();
+
+FreeMove_1:= response;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

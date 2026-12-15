@@ -1,0 +1,479 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="HeadRotateVision" Id="{d4000009-1111-4444-8888-000000000009}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK HeadRotateVision
+// Separate Lego Head ROI + HSV Face Center-of-Mass + Motor Rotation Degrees (x3.077) inspection FB.
+// Uses direct picture pixel coordinates (nHeadRoiX, nHeadRoiY, nHeadRoiW, nHeadRoiH).
+// Watch Vison.fbHeadRotateVision.ipHeadImageDisp (Orange HEAD ROI + Cyan head + Yellow face ROI + CoM)
+// and Vison.fbHeadRotateVision.ipHeadFaceDisp (segmented face mask) in ADS Image Watch.
+VAR CONSTANT
+	cMaxContoursToScan : ULINT := 2500;
+END_VAR
+VAR_INPUT
+	bExecute           : BOOL       := FALSE; // Rising edge runs head inspection on ipImageRgb / ipBinary
+	bEnable            : BOOL       := TRUE;  // Enable head inspection
+	ipImageRgb         : ITcVnImage;          // Clean RGB camera image from PressVision
+	ipBinary           : ITcVnImage;          // Clean binary foreground mask from PressVision
+
+	// Direct pixel-coordinate Head ROI on camera picture (0 = full remaining width/height)
+	nHeadRoiX          : UDINT      := 370;
+	nHeadRoiY          : UDINT      := 280;
+	nHeadRoiW          : UDINT      := 425;
+	nHeadRoiH          : UDINT      := 370;
+
+	// Head & HSV face segmentation tuning
+	fMinBlobArea       : LREAL      := 50.0;
+	fHeadDiameterMm    : LREAL      := 10.5;
+	fHeadInsetXPct     : LREAL      := 3.0;
+	fHeadInsetYPct     : LREAL      := 10.0;
+	fHeadColorTol      : LREAL      := 40.0;
+	fMinFaceBlobArea   : LREAL      := 20.0;
+	fMinFaceTotalArea  : LREAL      := 400.0;
+	fHeadAlignTolPct   : LREAL      := 15.0;
+	fHeadRotGain       : LREAL      := 1.0;
+	fMaxStepHeadDeg    : LREAL      := 90.0;
+	bInvertFaceAngle   : BOOL       := FALSE;
+
+	// Motor gearing: 360 deg = 1 motor rotation, 3.077 motor rotations = 1 head rotation
+	lrGearRatio        : LREAL      := 3.077;
+	bInvertMotorDir    : BOOL       := FALSE;
+	lrBlindSearchDeg   : LREAL      := -120.0;
+	lrMinRotateDeg     : LREAL      := 1.0;
+END_VAR
+VAR_OUTPUT
+	bDone              : BOOL       := FALSE;
+	bError             : BOOL       := FALSE;
+	nLastHr            : DINT       := 0;
+	sStatusText        : STRING(80) := 'Idle';
+
+	bHeadDetected      : BOOL       := FALSE;
+	bFaceDetected      : BOOL       := FALSE;
+	bHeadAligned       : BOOL       := FALSE;
+	nActiveRoiX        : UDINT      := 0;
+	nActiveRoiY        : UDINT      := 0;
+	nActiveRoiW        : UDINT      := 0;
+	nActiveRoiH        : UDINT      := 0;
+	nHeadXMin          : UDINT      := 0;
+	nHeadYMin          : UDINT      := 0;
+	nHeadWidthPx       : UDINT      := 0;
+	nHeadHeightPx      : UDINT      := 0;
+	fHeadCenterX       : LREAL      := 0.0;
+	fHeadCenterY       : LREAL      := 0.0;
+	fHeadMmPerPx       : LREAL      := 0.0;
+	fHeadBgH           : LREAL      := 0.0;
+	fHeadBgS           : LREAL      := 0.0;
+	fHeadBgV           : LREAL      := 0.0;
+	nFaceFeatureCount  : UDINT      := 0;
+	fFaceAreaPx        : LREAL      := 0.0;
+	fFaceCenterX       : LREAL      := 0.0;
+	fFaceCenterY       : LREAL      := 0.0;
+	fFaceOffsetPx      : LREAL      := 0.0;
+	fFaceOffsetMm      : LREAL      := 0.0;
+	fFaceOffsetPct     : LREAL      := 0.0;
+	fFaceAngleDeg      : LREAL      := 0.0;
+	fCorrectionHeadDeg : LREAL      := 0.0;
+
+	// Saved motor rotation outputs (360 deg = 1 motor rev; 1107.72 deg = 1 head rev)
+	lrPlannedHeadDeg   : LREAL      := 0.0;
+	lrMotorRotateDeg   : LREAL      := 0.0;
+	lrMotorRotations   : LREAL      := 0.0;
+END_VAR
+VAR
+	fbExecTrig         : Tc2_Standard.R_TRIG;
+	hr                 : HRESULT := S_OK;
+	stImageInfo        : TcVnImageInfo;
+
+	ipHeadResult       : ITcVnImage;
+	ipHeadBandMask     : ITcVnImage;
+	ipHeadContours     : ITcVnContainer;
+	ipHeadColorRoi     : ITcVnImage;
+	ipHeadHsvRoi       : ITcVnImage;
+	ipHeadFgMask       : ITcVnImage;
+	ipHeadRefinedMask  : ITcVnImage;
+	ipHeadMatchMask    : ITcVnImage;
+	ipFaceMask         : ITcVnImage;
+	ipFaceContours     : ITcVnContainer;
+	ipContour          : ITcVnContainer;
+
+	ipHeadImageDisp    : ITcVnDisplayableImage; // Watch in ADS Image Watch (Head ROI + Face CoM overlay)
+	ipHeadFaceDisp     : ITcVnDisplayableImage; // Watch in ADS Image Watch (segmented HSV face mask)
+
+	nHeadContours      : ULINT := 0;
+	nFaceContours      : ULINT := 0;
+	nScanLimit         : ULINT := 0;
+	nIdx               : ULINT := 0;
+	fArea              : LREAL := 0.0;
+	fBestHeadArea      : LREAL := 0.0;
+	fMinBlobEff        : LREAL := 50.0;
+	stRect             : TcVnRectangle_UDINT;
+	stHeadLocalRect    : TcVnRectangle_UDINT;
+	aHeadBgColor       : TcVnVector4_LREAL;
+	aHeadLower         : TcVnVector4_LREAL;
+	aHeadUpper         : TcVnVector4_LREAL;
+	aHeadRefLower      : TcVnVector4_LREAL;
+	aHeadRefUpper      : TcVnVector4_LREAL;
+	aRefCheckAvg       : TcVnVector4_LREAL;
+	aContourCoM        : TcVnPoint2_LREAL;
+
+	nInsetX            : UDINT := 0;
+	nInsetY            : UDINT := 0;
+	nFaceRoiX          : UDINT := 0;
+	nFaceRoiY          : UDINT := 0;
+	nFaceRoiW          : UDINT := 0;
+	nFaceRoiH          : UDINT := 0;
+	fSumAreaX          : LREAL := 0.0;
+	fSumAreaY          : LREAL := 0.0;
+	fHeadRadiusPx      : LREAL := 1.0;
+	fSinArg            : LREAL := 0.0;
+	fTolEff            : LREAL := 40.0;
+	fHueTol            : LREAL := 14.0;
+	fMinSkinS          : LREAL := 95.0;
+	fMinSkinV          : LREAL := 65.0;
+	fRawCorr           : LREAL := 0.0;
+	lrStepMag          : LREAL := 0.0;
+	lrGearEff          : LREAL := 3.077;
+
+	aGreen             : TcVnVector4_LREAL := [0, 255, 0, 0];
+	aCyan              : TcVnVector4_LREAL := [0, 255, 255, 0];
+	aYellow            : TcVnVector4_LREAL := [255, 255, 0, 0];
+	aMagenta           : TcVnVector4_LREAL := [255, 0, 255, 0];
+	aOrange            : TcVnVector4_LREAL := [255, 165, 0, 0];
+	aWhite             : TcVnVector4_LREAL := [255, 255, 255, 0];
+	aFaceColor         : TcVnVector4_LREAL;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbExecTrig(CLK := bExecute);
+
+IF NOT fbExecTrig.Q THEN
+	RETURN;
+END_IF
+
+bDone              := FALSE;
+bError             := FALSE;
+bHeadDetected      := FALSE;
+bFaceDetected      := FALSE;
+bHeadAligned       := FALSE;
+nActiveRoiX        := 0;
+nActiveRoiY        := 0;
+nActiveRoiW        := 0;
+nActiveRoiH        := 0;
+nHeadXMin          := 0;
+nHeadYMin          := 0;
+nHeadWidthPx       := 0;
+nHeadHeightPx      := 0;
+fHeadCenterX       := 0.0;
+fHeadCenterY       := 0.0;
+fHeadMmPerPx       := 0.0;
+fHeadBgH           := 0.0;
+fHeadBgS           := 0.0;
+fHeadBgV           := 0.0;
+nFaceFeatureCount  := 0;
+fFaceAreaPx        := 0.0;
+fFaceCenterX       := 0.0;
+fFaceCenterY       := 0.0;
+fFaceOffsetPx      := 0.0;
+fFaceOffsetMm      := 0.0;
+fFaceOffsetPct     := 0.0;
+fFaceAngleDeg      := 0.0;
+fCorrectionHeadDeg := 0.0;
+lrPlannedHeadDeg   := 0.0;
+lrMotorRotateDeg   := 0.0;
+lrMotorRotations   := 0.0;
+nFaceRoiW          := 0;
+nFaceRoiH          := 0;
+
+IF NOT bEnable THEN
+	sStatusText := 'Head Inspect Disabled';
+	bDone       := TRUE;
+	RETURN;
+END_IF
+
+IF (ipImageRgb = 0) OR (ipBinary = 0) THEN
+	sStatusText := 'No Image Captured Yet';
+	RETURN;
+END_IF
+
+fMinBlobEff := MAX(1.0, fMinBlobArea);
+lrGearEff   := MAX(0.01, ABS(lrGearRatio));
+
+hr := F_VN_GetImageInfo(ipImageRgb, stImageInfo, S_OK);
+IF SUCCEEDED(hr) AND (stImageInfo.nWidth >= 16) AND (stImageInfo.nHeight >= 16) THEN
+	// Copy clean RGB image for dedicated HeadRotateVision display
+	hr := F_VN_CopyImage(ipImageRgb, ipHeadResult, hr);
+
+	// 1. Clamp direct picture pixel Head ROI to image bounds
+	nActiveRoiX := MIN(stImageInfo.nWidth  - 1, nHeadRoiX);
+	nActiveRoiY := MIN(stImageInfo.nHeight - 1, nHeadRoiY);
+	IF nHeadRoiW > 0 THEN
+		nActiveRoiW := MIN(nHeadRoiW, stImageInfo.nWidth - nActiveRoiX);
+	ELSE
+		nActiveRoiW := stImageInfo.nWidth - nActiveRoiX;
+	END_IF
+	IF nHeadRoiH > 0 THEN
+		nActiveRoiH := MIN(nHeadRoiH, stImageInfo.nHeight - nActiveRoiY);
+	ELSE
+		nActiveRoiH := stImageInfo.nHeight - nActiveRoiY;
+	END_IF
+
+	// 2. Find head contour inside isolated pixel ROI
+	IF SUCCEEDED(hr) AND (nActiveRoiW >= 8) AND (nActiveRoiH >= 8) THEN
+		hr := F_VN_CopyImageRegion(ipBinary, nActiveRoiX, nActiveRoiY, nActiveRoiW, nActiveRoiH, ipHeadBandMask, hr);
+		hr := F_VN_FindContours(ipHeadBandMask, ipHeadContours, hr);
+		hr := F_VN_GetNumberOfElements(ipHeadContours, nHeadContours, hr);
+
+		fBestHeadArea := 0.0;
+		IF SUCCEEDED(hr) AND (nHeadContours > 0) THEN
+			nScanLimit := MIN(nHeadContours, cMaxContoursToScan);
+			FOR nIdx := 0 TO nScanLimit - 1 DO
+				hr := F_VN_GetAt_ITcVnContainer(ipHeadContours, ipContour, nIdx, hr);
+				hr := F_VN_ContourArea(ipContour, fArea, hr);
+				IF SUCCEEDED(hr) AND (fArea > fBestHeadArea) THEN
+					hr := F_VN_UprightBoundingRectangle(ipContour, stRect, hr);
+					IF SUCCEEDED(hr) AND (stRect.nWidth >= 8) AND (stRect.nHeight >= 6) THEN
+						fBestHeadArea   := fArea;
+						stHeadLocalRect := stRect;
+					END_IF
+				END_IF
+				Tc3_Module.FW_SafeRelease(ADR(ipContour));
+			END_FOR
+		END_IF
+
+		IF SUCCEEDED(hr) AND (fBestHeadArea >= fMinBlobEff)
+		   AND (stHeadLocalRect.nWidth >= 8) AND (stHeadLocalRect.nHeight >= 6) THEN
+			bHeadDetected := TRUE;
+			nHeadXMin     := nActiveRoiX + stHeadLocalRect.nX;
+			nHeadYMin     := nActiveRoiY + stHeadLocalRect.nY;
+			nHeadWidthPx  := stHeadLocalRect.nWidth;
+			nHeadHeightPx := stHeadLocalRect.nHeight;
+			fHeadCenterX  := UDINT_TO_LREAL(nHeadXMin) + 0.5 * UDINT_TO_LREAL(nHeadWidthPx - 1);
+			fHeadCenterY  := UDINT_TO_LREAL(nHeadYMin) + 0.5 * UDINT_TO_LREAL(nHeadHeightPx - 1);
+			fHeadRadiusPx := MAX(1.0, 0.5 * UDINT_TO_LREAL(nHeadWidthPx));
+			fHeadMmPerPx  := MAX(1.0, fHeadDiameterMm) / UDINT_TO_LREAL(nHeadWidthPx);
+
+			// 3. Inset inner face ROI (skips top/bottom curved bevels while keeping rotated edge features)
+			nInsetX   := LREAL_TO_UDINT(UDINT_TO_LREAL(nHeadWidthPx)  * MIN(35.0, MAX(0.0, fHeadInsetXPct)) / 100.0);
+			nInsetY   := LREAL_TO_UDINT(UDINT_TO_LREAL(nHeadHeightPx) * MIN(35.0, MAX(0.0, fHeadInsetYPct)) / 100.0);
+			nFaceRoiX := MIN(stImageInfo.nWidth  - 4, nHeadXMin + nInsetX);
+			nFaceRoiY := MIN(stImageInfo.nHeight - 4, nHeadYMin + nInsetY);
+			IF nHeadWidthPx > (2 * nInsetX + 4) THEN
+				nFaceRoiW := nHeadWidthPx - 2 * nInsetX;
+			ELSE
+				nFaceRoiW := 4;
+			END_IF
+			IF nHeadHeightPx > (2 * nInsetY + 4) THEN
+				nFaceRoiH := nHeadHeightPx - 2 * nInsetY;
+			ELSE
+				nFaceRoiH := 4;
+			END_IF
+			nFaceRoiW := MIN(nFaceRoiW, stImageInfo.nWidth  - nFaceRoiX);
+			nFaceRoiH := MIN(nFaceRoiH, stImageInfo.nHeight - nFaceRoiY);
+
+			// 4. HSV skin-vs-face segmentation on untouched RGB pixels
+			IF (nFaceRoiW >= 4) AND (nFaceRoiH >= 4) THEN
+				hr := F_VN_CopyImageRegion(ipImageRgb, nFaceRoiX, nFaceRoiY, nFaceRoiW, nFaceRoiH, ipHeadColorRoi, hr);
+				hr := F_VN_CopyImageRegion(ipBinary,   nFaceRoiX, nFaceRoiY, nFaceRoiW, nFaceRoiH, ipHeadFgMask,   hr);
+
+				hr := F_VN_ImageAverage(ipHeadFgMask, aRefCheckAvg, hr);
+				IF SUCCEEDED(hr) AND (aRefCheckAvg[0] > 1.0) THEN
+					hr      := F_VN_ConvertColorSpace(ipHeadColorRoi, ipHeadHsvRoi, TCVN_CST_RGB_TO_HSV, hr);
+					hr      := F_VN_ImageAverageExp(ipHeadHsvRoi, aHeadBgColor, ipHeadFgMask, hr);
+					fTolEff := MAX(4.0, ABS(fHeadColorTol));
+
+					aHeadRefLower[0] := MAX(0.0, aHeadBgColor[0] - 15.0);
+					aHeadRefLower[1] := 80.0;
+					aHeadRefLower[2] := 80.0;
+					aHeadRefLower[3] := 0.0;
+					aHeadRefUpper[0] := MIN(180.0, aHeadBgColor[0] + 15.0);
+					aHeadRefUpper[1] := 255.0;
+					aHeadRefUpper[2] := 255.0;
+					aHeadRefUpper[3] := 255.0;
+
+					hr := F_VN_CheckColorRange(ipHeadHsvRoi, ipHeadMatchMask, aHeadRefLower, aHeadRefUpper, hr);
+					hr := F_VN_BitwiseAndImages(ipHeadMatchMask, ipHeadFgMask, ipHeadRefinedMask, hr);
+					hr := F_VN_ImageAverage(ipHeadRefinedMask, aRefCheckAvg, hr);
+					IF SUCCEEDED(hr) AND (aRefCheckAvg[0] > 20.0) THEN
+						hr := F_VN_ImageAverageExp(ipHeadHsvRoi, aHeadBgColor, ipHeadRefinedMask, hr);
+					END_IF
+
+					fHeadBgH := aHeadBgColor[0];
+					fHeadBgS := aHeadBgColor[1];
+					fHeadBgV := aHeadBgColor[2];
+
+					fHueTol       := MIN(40.0, MAX(4.0, fTolEff * 0.35));
+					fMinSkinS     := MAX(10.0, aHeadBgColor[1] - MAX(45.0, fTolEff * 1.7));
+					fMinSkinV     := MAX(30.0, MIN(120.0, aHeadBgColor[2] * 0.35));
+					aHeadLower[0] := MAX(0.0, aHeadBgColor[0] - fHueTol);
+					aHeadLower[1] := fMinSkinS;
+					aHeadLower[2] := fMinSkinV;
+					aHeadLower[3] := 0.0;
+					aHeadUpper[0] := MIN(180.0, aHeadBgColor[0] + fHueTol);
+					aHeadUpper[1] := 255.0;
+					aHeadUpper[2] := 255.0;
+					aHeadUpper[3] := 255.0;
+
+					hr := F_VN_CheckColorRange(ipHeadHsvRoi, ipHeadMatchMask, aHeadLower, aHeadUpper, hr);
+					hr := F_VN_BitwiseNotImage(ipHeadMatchMask, ipFaceMask, hr);
+
+					hr := F_VN_FindContours(ipFaceMask, ipFaceContours, hr);
+					hr := F_VN_GetNumberOfElements(ipFaceContours, nFaceContours, hr);
+
+					fSumAreaX := 0.0;
+					fSumAreaY := 0.0;
+					IF SUCCEEDED(hr) AND (nFaceContours > 0) THEN
+						nScanLimit := MIN(nFaceContours, cMaxContoursToScan);
+						FOR nIdx := 0 TO nScanLimit - 1 DO
+							hr := F_VN_GetAt_ITcVnContainer(ipFaceContours, ipContour, nIdx, hr);
+							hr := F_VN_ContourArea(ipContour, fArea, hr);
+							IF SUCCEEDED(hr) AND (fArea >= MAX(1.0, fMinFaceBlobArea)) THEN
+								hr := F_VN_ContourCenterOfMass(ipContour, aContourCoM, hr);
+								IF SUCCEEDED(hr) THEN
+									fFaceAreaPx       := fFaceAreaPx + fArea;
+									fSumAreaX         := fSumAreaX + (fArea * aContourCoM[0]);
+									fSumAreaY         := fSumAreaY + (fArea * aContourCoM[1]);
+									nFaceFeatureCount := nFaceFeatureCount + 1;
+								END_IF
+							END_IF
+							Tc3_Module.FW_SafeRelease(ADR(ipContour));
+						END_FOR
+					END_IF
+
+					IF SUCCEEDED(hr) AND (fFaceAreaPx >= MAX(1.0, fMinFaceTotalArea)) THEN
+						bFaceDetected  := TRUE;
+						fFaceCenterX   := UDINT_TO_LREAL(nFaceRoiX) + (fSumAreaX / fFaceAreaPx);
+						fFaceCenterY   := UDINT_TO_LREAL(nFaceRoiY) + (fSumAreaY / fFaceAreaPx);
+						fFaceOffsetPx  := fFaceCenterX - fHeadCenterX;
+						fFaceOffsetMm  := fFaceOffsetPx * fHeadMmPerPx;
+						fFaceOffsetPct := (fFaceOffsetPx / fHeadRadiusPx) * 100.0;
+						bHeadAligned   := (ABS(fFaceOffsetPct) <= ABS(fHeadAlignTolPct));
+
+						fSinArg            := MIN(0.98, MAX(-0.98, fFaceOffsetPx / fHeadRadiusPx));
+						fFaceAngleDeg      := ASIN(fSinArg) * 57.29577951308232;
+						fRawCorr           := -fFaceAngleDeg * MAX(0.1, fHeadRotGain);
+						IF bInvertFaceAngle THEN
+							fRawCorr := -fRawCorr;
+						END_IF
+						fCorrectionHeadDeg := MIN(ABS(fMaxStepHeadDeg), MAX(-ABS(fMaxStepHeadDeg), fRawCorr));
+					END_IF
+
+					hr := F_VN_CopyIntoDisplayableImage(ipFaceMask, ipHeadFaceDisp, hr);
+				END_IF
+			END_IF
+
+			// 5. Calculate head & motor degrees to rotate (360 deg = 1 motor rev; 3.077 motor revs = 1 head rev)
+			IF bFaceDetected AND bHeadAligned THEN
+				lrPlannedHeadDeg := 0.0;
+			ELSIF bFaceDetected THEN
+				lrStepMag := MAX(ABS(lrMinRotateDeg), ABS(fCorrectionHeadDeg));
+				IF fCorrectionHeadDeg < 0.0 THEN
+					lrPlannedHeadDeg := -lrStepMag;
+				ELSE
+					lrPlannedHeadDeg := lrStepMag;
+				END_IF
+			ELSE
+				lrPlannedHeadDeg := lrBlindSearchDeg;
+			END_IF
+
+			lrMotorRotateDeg := lrPlannedHeadDeg * lrGearEff;
+			IF bInvertMotorDir THEN
+				lrMotorRotateDeg := -lrMotorRotateDeg;
+			END_IF
+			lrMotorRotations := lrMotorRotateDeg / 360.0;
+		END_IF
+
+		// 6. Draw dedicated Head ROI & Face CoM geometric overlays onto ipHeadResult -> ipHeadImageDisp (text shown in Vi_Main)
+		// Orange pixel Head ROI box
+		hr := F_VN_DrawRectangle(nActiveRoiX, nActiveRoiY, nActiveRoiX + nActiveRoiW - 1, nActiveRoiY + nActiveRoiH - 1, ipHeadResult, aOrange, 2, hr);
+
+		IF bHeadDetected THEN
+			hr := F_VN_DrawRectangle(nHeadXMin, nHeadYMin, nHeadXMin + nHeadWidthPx - 1, nHeadYMin + nHeadHeightPx - 1, ipHeadResult, aCyan, 2, hr);
+			IF (nFaceRoiW >= 4) AND (nFaceRoiH >= 4) THEN
+				hr := F_VN_DrawRectangle(nFaceRoiX, nFaceRoiY, nFaceRoiX + nFaceRoiW - 1, nFaceRoiY + nFaceRoiH - 1, ipHeadResult, aYellow, 1, hr);
+			END_IF
+			hr := F_VN_DrawLine(
+				LREAL_TO_UDINT(MAX(0.0, fHeadCenterX)),
+				nHeadYMin,
+				LREAL_TO_UDINT(MAX(0.0, fHeadCenterX)),
+				nHeadYMin + nHeadHeightPx - 1,
+				ipHeadResult, aWhite, 1, hr
+			);
+			IF bFaceDetected THEN
+				IF bHeadAligned THEN aFaceColor := aGreen; ELSE aFaceColor := aMagenta; END_IF
+				hr := F_VN_DrawCircle(
+					LREAL_TO_UDINT(MAX(0.0, fFaceCenterX)),
+					LREAL_TO_UDINT(MAX(0.0, fFaceCenterY)),
+					6, ipHeadResult, aFaceColor, 2, hr
+				);
+				hr := F_VN_DrawLine(
+					LREAL_TO_UDINT(MAX(0.0, fHeadCenterX)),
+					LREAL_TO_UDINT(MAX(0.0, fFaceCenterY)),
+					LREAL_TO_UDINT(MAX(0.0, fFaceCenterX)),
+					LREAL_TO_UDINT(MAX(0.0, fFaceCenterY)),
+					ipHeadResult, aFaceColor, 2, hr
+				);
+			END_IF
+		END_IF
+	END_IF
+
+	hr := F_VN_CopyIntoDisplayableImage(ipHeadResult, ipHeadImageDisp, hr);
+END_IF
+
+// Release temporary COM interfaces
+Tc3_Module.FW_SafeRelease(ADR(ipContour));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadContours));
+Tc3_Module.FW_SafeRelease(ADR(ipFaceContours));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadBandMask));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadColorRoi));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadHsvRoi));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadFgMask));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadRefinedMask));
+Tc3_Module.FW_SafeRelease(ADR(ipHeadMatchMask));
+//Tc3_Module.FW_SafeRelease(ADR(ipFaceMask));
+//Tc3_Module.FW_SafeRelease(ADR(ipHeadResult));
+
+nLastHr := hr;
+IF SUCCEEDED(hr) THEN
+	bDone := TRUE;
+	IF NOT bHeadDetected THEN
+		sStatusText := 'No Head In ROI';
+	ELSIF NOT bFaceDetected THEN
+		sStatusText := 'Face Hidden (Blind Search)';
+	ELSIF bHeadAligned THEN
+		sStatusText := 'OK - Head Aligned';
+	ELSE
+		sStatusText := 'Rotate Head Needed';
+	END_IF
+ELSE
+	bError      := TRUE;
+	sStatusText := 'Head Vision Error';
+END_IF]]></ST>
+    </Implementation>
+    <Method Name="FB_exit" Id="{d4000009-1111-4444-8888-00000000000a}">
+      <Declaration><![CDATA[METHOD FB_exit : BOOL
+VAR_INPUT
+	bInCopyCode : BOOL; // TRUE if exiting an instance that will be copied (online change)
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF NOT bInCopyCode THEN
+	// Borrowed inputs owned by PressVision: clear aliases without double-releasing
+	ipImageRgb := 0;
+	ipBinary   := 0;
+
+	Tc3_Module.FW_SafeRelease(ADR(ipContour));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadContours));
+	Tc3_Module.FW_SafeRelease(ADR(ipFaceContours));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadBandMask));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadColorRoi));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadHsvRoi));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadFgMask));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadRefinedMask));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadMatchMask));
+	Tc3_Module.FW_SafeRelease(ADR(ipFaceMask));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadResult));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadImageDisp));
+	Tc3_Module.FW_SafeRelease(ADR(ipHeadFaceDisp));
+END_IF
+FB_exit := TRUE;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

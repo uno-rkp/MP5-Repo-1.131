@@ -1,0 +1,23 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="HMI" Id="{7d2a5342-c977-4c16-ba36-74b41f21876b}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM HMI
+VAR
+    fbBlink : TON;
+	fbFastBlink : TON;
+    bBlink  : BOOL := FALSE;
+	bFastBlink  : BOOL := FALSE;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbBlink(IN := NOT fbBlink.Q, PT := T#500MS);
+fbFastBlink(IN := NOT fbBlink.Q, PT := T#250MS);
+
+IF fbBlink.Q THEN
+    bBlink := NOT bBlink;
+END_IF
+IF fbFastBlink.Q THEN
+    bBlink := NOT bFastBlink;
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

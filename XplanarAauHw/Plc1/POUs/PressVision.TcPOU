@@ -1,0 +1,467 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="PressVision" Id="{c5c0f0d9-b5e4-4480-bc88-30397d6d7ced}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK PressVision
+// Minimal Beckhoff GigE Vision camera capture + Lego height/connection inspection ONLY.
+// Uses manual background threshold offset only: fThresholdUsed = fBackground + fThresholdOffset.
+// Pre-linked in Plc1 Instance -> Symbol Initialization:
+//   - Vison.fbPressVision.fbCamera.oidITcVnImageProvider -> Camera1 Image Provider
+// Watch Vison.fbPressVision.ipImageDisp (height result) and Vison.fbPressVision.ipBinaryDisp (binary mask) in ADS Image Watch.
+// Outputs ipCleanRgb and ipCleanBinary for separate downstream vision FBs (e.g. HeadRotateVision).
+VAR CONSTANT
+	cMaxContoursToScan : ULINT := 2500; // Deterministic cap protecting VisionTask cycle
+	cLogSize           : INT   := 10;   // Number of recent triggers kept in height/deviation log
+END_VAR
+VAR_INPUT
+	bExecute             : BOOL  := FALSE; // Rising edge triggers one capture & height inspection
+	bContinuous          : BOOL  := FALSE; // Live continuous capture loop
+	bUseSoftwareTrigger  : BOOL  := TRUE;  // TRUE = Software Trigger (TriggerImage()); FALSE = Free-Run (GetCurrentImage())
+	bResetCamera         : BOOL  := FALSE; // Rising edge resets fbCamera
+	bClearLog            : BOOL  := FALSE; // Rising edge clears trigger history log
+	tLiveCycle           : TIME  := T#250MS;
+	tCaptureTimeout      : TIME  := T#3S;
+
+	// Height inspection tuning (manual background threshold offset only)
+	fThresholdOffset     : LREAL := 30.0;  // Manual offset added to measured background (fBackground + fThresholdOffset)
+	nTargetHeightPixels  : DINT  := 1108;  // Expected Lego height (px)
+	fDeviationPercent    : LREAL := 1.0;   // Allowed +/- % height deviation
+	fMinBlobArea         : LREAL := 50.0;  // Minimum contour area (px^2)
+END_VAR
+VAR_OUTPUT
+	bBusy                    : BOOL       := FALSE;
+	bDone                    : BOOL       := FALSE;
+	bError                   : BOOL       := FALSE;
+	bCameraReady             : BOOL       := FALSE;
+	bCameraTrigSynced        : BOOL       := FALSE;
+	nCameraState             : DINT       := 0;
+	sCameraStateText         : STRING(40) := 'INITIAL';
+	nLastHr                  : DINT       := 0;
+	sLastStatusText          : STRING(80) := 'Initializing Camera1...';
+
+	nImageWidth              : UDINT      := 0;
+	nImageHeight             : UDINT      := 0;
+	nLoaded                  : UDINT      := 0;
+	nErrorCount              : UDINT      := 0;
+
+	bLegoDetected            : BOOL       := FALSE;
+	bLegoConnected           : BOOL       := FALSE;
+	nHighestLightY           : DINT       := 0;
+	nLowestLightY            : DINT       := 0;
+	nHeightPx                : DINT       := 0;
+	nHeightDeltaPx           : DINT       := 0;
+	nHeightTolerancePx       : DINT       := 0;
+	fCurrentDeviationPercent : LREAL      := 0.0; // Signed deviation % of latest trigger
+	nContourCount            : UDINT      := 0;
+	fBackground              : LREAL      := 0.0;
+	fThresholdUsed           : LREAL      := 0.0;
+
+	// Clean captured images shared with separate downstream FBs (e.g. HeadRotateVision)
+	ipCleanRgb               : ITcVnImage;
+	ipCleanBinary            : ITcVnImage;
+
+	// Latest triggers history log (index 1 = newest trigger)
+	nLogCount                : UDINT      := 0;
+	aLogTriggerNo            : ARRAY[1..cLogSize] OF UDINT;
+	aLogHeightPx             : ARRAY[1..cLogSize] OF DINT;
+	aLogDeviationPct         : ARRAY[1..cLogSize] OF LREAL;
+	aLogConnected            : ARRAY[1..cLogSize] OF BOOL;
+	aLogTopY                 : ARRAY[1..cLogSize] OF DINT;
+	aLogBottomY              : ARRAY[1..cLogSize] OF DINT;
+END_VAR
+VAR
+	fbCamera          : FB_VN_SimpleCameraControl;
+	fbExecTrig        : Tc2_Standard.R_TRIG;
+	fbResetTrig       : Tc2_Standard.R_TRIG;
+	fbClearLogTrig    : Tc2_Standard.R_TRIG;
+	tonLive           : Tc2_Standard.TON;
+	tonCaptureTimeout : Tc2_Standard.TON;
+
+	eCameraState      : ETcVnCameraState;
+	hrCam             : HRESULT := S_OK;
+	hrFetch           : HRESULT := S_OK;
+	hr                : HRESULT := S_OK;
+	nState            : INT     := 0;
+	nDrainCnt         : UINT    := 0;
+
+	ipImageRaw        : ITcVnImage;
+	ipImageDrain      : ITcVnImage;
+	ipGray            : ITcVnImage;
+	ipBinary          : ITcVnImage;
+	ipResult          : ITcVnImage;
+	ipImageDisp       : ITcVnDisplayableImage; // Watch in ADS Image Watch (annotated height result)
+	ipBinaryDisp      : ITcVnDisplayableImage; // Watch in ADS Image Watch (binary threshold mask)
+
+	ipContours        : ITcVnContainer;
+	ipContour         : ITcVnContainer;
+	nContours         : ULINT := 0;
+	nScanLimit        : ULINT := 0;
+	nIdx              : ULINT := 0;
+	fArea             : LREAL := 0.0;
+	fMinBlobEff       : LREAL := 50.0;
+
+	stImageInfo       : TcVnImageInfo;
+	stRect            : TcVnRectangle_UDINT;
+	aAvg              : TcVnVector4_LREAL;
+	nStripW           : UDINT := 1;
+	nXMin             : UDINT := 0;
+	nYMin             : UDINT := 0;
+	nXMax             : UDINT := 0;
+	nYMax             : UDINT := 0;
+
+	aGreen            : TcVnVector4_LREAL := [0, 255, 0, 0];
+	aRed              : TcVnVector4_LREAL := [255, 0, 0, 0];
+	aBoxColor         : TcVnVector4_LREAL;
+
+	iLog              : INT         := 0;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbExecTrig(CLK := bExecute);
+fbResetTrig(CLK := bResetCamera);
+fbClearLogTrig(CLK := bClearLog);
+tonLive(IN := bContinuous AND (nState = 0) AND (nLoaded > 0), PT := tLiveCycle);
+
+IF fbClearLogTrig.Q THEN
+	nLogCount := 0;
+	FOR iLog := 1 TO cLogSize DO
+		aLogTriggerNo[iLog]    := 0;
+		aLogHeightPx[iLog]     := 0;
+		aLogDeviationPct[iLog] := 0.0;
+		aLogConnected[iLog]    := FALSE;
+		aLogTopY[iLog]         := 0;
+		aLogBottomY[iLog]      := 0;
+	END_FOR
+END_IF
+
+// 1. Minimal TwinCAT Vision camera state machine
+eCameraState := fbCamera.GetState();
+CASE eCameraState OF
+	ETcVnCameraState.TCVN_CS_ERROR:             nCameraState := -1; sCameraStateText := 'ERROR';
+	ETcVnCameraState.TCVN_CS_INITIAL:           nCameraState :=  0; sCameraStateText := 'INITIAL';
+	ETcVnCameraState.TCVN_CS_INITIALIZING:      nCameraState :=  1; sCameraStateText := 'INITIALIZING';
+	ETcVnCameraState.TCVN_CS_INITIALIZED:       nCameraState :=  2; sCameraStateText := 'INITIALIZED';
+	ETcVnCameraState.TCVN_CS_OPENING:           nCameraState :=  3; sCameraStateText := 'OPENING';
+	ETcVnCameraState.TCVN_CS_OPENED:            nCameraState :=  4; sCameraStateText := 'OPENED';
+	ETcVnCameraState.TCVN_CS_STARTACQUISITION:  nCameraState :=  5; sCameraStateText := 'STARTACQUISITION';
+	ETcVnCameraState.TCVN_CS_ACQUIRING:         nCameraState :=  6; sCameraStateText := 'ACQUIRING';
+	ETcVnCameraState.TCVN_CS_STOPACQUISITION:   nCameraState :=  7; sCameraStateText := 'STOPACQUISITION';
+	ETcVnCameraState.TCVN_CS_RESETTINGFEATURES: nCameraState :=  8; sCameraStateText := 'RESETTING';
+	ETcVnCameraState.TCVN_CS_TRIGGERING:        nCameraState :=  9; sCameraStateText := 'TRIGGERING';
+	ETcVnCameraState.TCVN_CS_CLOSING:           nCameraState := 10; sCameraStateText := 'CLOSING';
+	ELSE                                        nCameraState := 99; sCameraStateText := 'UNKNOWN';
+END_CASE
+
+hrCam := S_OK;
+IF fbResetTrig.Q THEN
+	bError := FALSE;
+	bBusy  := FALSE;
+	nState := 0;
+	Tc3_Module.FW_SafeRelease(ADR(ipImageRaw));
+	Tc3_Module.FW_SafeRelease(ADR(ipImageDrain));
+	Tc3_Module.FW_SafeRelease(ADR(ipCleanRgb));
+	Tc3_Module.FW_SafeRelease(ADR(ipCleanBinary));
+	hrCam := fbCamera.Reset();
+	sLastStatusText := 'Resetting camera...';
+ELSE
+	CASE eCameraState OF
+		ETcVnCameraState.TCVN_CS_ERROR:
+			hrCam := fbCamera.Reset();
+		ETcVnCameraState.TCVN_CS_INITIAL,
+		ETcVnCameraState.TCVN_CS_INITIALIZING,
+		ETcVnCameraState.TCVN_CS_INITIALIZED,
+		ETcVnCameraState.TCVN_CS_OPENING,
+		ETcVnCameraState.TCVN_CS_OPENED,
+		ETcVnCameraState.TCVN_CS_STARTACQUISITION:
+			hrCam := fbCamera.StartAcquisition();
+		ETcVnCameraState.TCVN_CS_TRIGGERING:
+			hrCam := fbCamera.TriggerImage();
+	END_CASE
+END_IF
+
+bCameraReady      := (eCameraState = ETcVnCameraState.TCVN_CS_ACQUIRING)
+                     OR (eCameraState = ETcVnCameraState.TCVN_CS_TRIGGERING);
+bCameraTrigSynced := bCameraReady;
+
+IF FAILED(hrCam) THEN
+	nLastHr := hrCam;
+END_IF
+
+IF (nState = 0) AND bCameraReady AND (nLoaded = 0) THEN
+	bError := FALSE;
+	sLastStatusText := 'Camera Ready';
+END_IF
+
+// 2. Capture & height inspection loop
+CASE nState OF
+	0: // Idle
+		bBusy := FALSE;
+		tonCaptureTimeout(IN := FALSE);
+		IF fbExecTrig.Q OR (bContinuous AND ((nLoaded = 0) OR tonLive.Q)) THEN
+			bBusy  := TRUE;
+			bDone  := FALSE;
+			bError := FALSE;
+			Tc3_Module.FW_SafeRelease(ADR(ipImageRaw));
+			sLastStatusText := 'Capturing...';
+			nState          := 10;
+		END_IF
+
+	10: // Wait for ACQUIRING, flush stale image, and trigger
+		tonCaptureTimeout(IN := TRUE, PT := tCaptureTimeout);
+		IF eCameraState = ETcVnCameraState.TCVN_CS_ACQUIRING THEN
+			nDrainCnt := 0;
+			WHILE (nDrainCnt < 4) AND (fbCamera.GetCurrentImage(ipImageDrain) = S_OK) DO
+				Tc3_Module.FW_SafeRelease(ADR(ipImageDrain));
+				nDrainCnt := nDrainCnt + 1;
+			END_WHILE
+
+			tonCaptureTimeout(IN := FALSE);
+			IF bUseSoftwareTrigger THEN
+				hrCam  := fbCamera.TriggerImage();
+				nState := 12;
+			ELSE
+				nState := 15;
+			END_IF
+		ELSIF tonCaptureTimeout.Q THEN
+			nLastHr         := hrCam;
+			nErrorCount     := nErrorCount + 1;
+			bBusy           := FALSE;
+			bError          := TRUE;
+			sLastStatusText := 'Camera Ready Timeout';
+			nState          := 0;
+		END_IF
+
+	12: // Wait for TriggerImage to return to ACQUIRING
+		tonCaptureTimeout(IN := TRUE, PT := tCaptureTimeout);
+		IF eCameraState = ETcVnCameraState.TCVN_CS_ACQUIRING THEN
+			tonCaptureTimeout(IN := FALSE);
+			nState := 15;
+		ELSIF tonCaptureTimeout.Q THEN
+			nLastHr         := hrCam;
+			nErrorCount     := nErrorCount + 1;
+			bBusy           := FALSE;
+			bError          := TRUE;
+			sLastStatusText := 'Trigger Timeout';
+			nState          := 0;
+		END_IF
+
+	15: // Fetch frame
+		tonCaptureTimeout(IN := TRUE, PT := tCaptureTimeout);
+		IF eCameraState = ETcVnCameraState.TCVN_CS_ACQUIRING THEN
+			hrFetch := fbCamera.GetCurrentImage(ipImageRaw);
+			IF (hrFetch = S_OK) AND (ipImageRaw <> 0) THEN
+				tonCaptureTimeout(IN := FALSE);
+				hr     := S_OK;
+				nState := 20;
+			END_IF
+		END_IF
+		IF (nState = 15) AND tonCaptureTimeout.Q THEN
+			nLastHr         := hrFetch;
+			nErrorCount     := nErrorCount + 1;
+			bBusy           := FALSE;
+			bError          := TRUE;
+			sLastStatusText := 'Frame Timeout';
+			nState          := 0;
+		END_IF
+
+	20: // Inspect Lego height, draw bounding box only, publish clean images & update trigger log
+		bLegoDetected            := FALSE;
+		bLegoConnected           := FALSE;
+		nHighestLightY           := 0;
+		nLowestLightY            := 0;
+		nHeightPx                := 0;
+		nHeightDeltaPx           := 0;
+		fCurrentDeviationPercent := 0.0;
+		nContourCount            := 0;
+		fMinBlobEff              := MAX(1.0, fMinBlobArea);
+		nHeightTolerancePx       := LREAL_TO_DINT(DINT_TO_LREAL(MAX(0, nTargetHeightPixels)) * (ABS(fDeviationPercent) / 100.0));
+
+		hr := F_VN_GetImageInfo(ipImageRaw, stImageInfo, S_OK);
+		IF SUCCEEDED(hr) THEN
+			nImageWidth  := stImageInfo.nWidth;
+			nImageHeight := stImageInfo.nHeight;
+			CASE stImageInfo.stPixelFormat.ePixelEncoding OF
+				ETcVnPixelEncoding.TCVN_PE_BAYER_RG:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_BAYER_RG_TO_GRAY, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_GR:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_BAYER_GR_TO_GRAY, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_GB:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_BAYER_GB_TO_GRAY, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_BG:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_BAYER_BG_TO_GRAY, hr);
+			ELSE
+				IF stImageInfo.stPixelFormat.nChannels = 1 THEN
+					hr := F_VN_CopyImage(ipImageRaw, ipGray, hr);
+				ELSIF stImageInfo.stPixelFormat.nChannels = 4 THEN
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_RGBA_TO_GRAY, hr);
+				ELSE
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipGray, TCVN_CST_RGB_TO_GRAY, hr);
+				END_IF
+			END_CASE
+		END_IF
+
+		// Background level from left & right edge strips + manual background threshold offset
+		IF SUCCEEDED(hr) AND (stImageInfo.nWidth >= 16) AND (stImageInfo.nHeight >= 16) THEN
+			nStripW := MAX(1, stImageInfo.nWidth / 25);
+			hr := F_VN_SetRoi(nStripW, 0, nStripW, stImageInfo.nHeight, ipGray, hr);
+			hr := F_VN_ImageAverage(ipGray, aAvg, hr);
+			fBackground := aAvg[0];
+			hr := F_VN_ResetRoi(ipGray, hr);
+
+			hr := F_VN_SetRoi(stImageInfo.nWidth - 2 * nStripW, 0, nStripW, stImageInfo.nHeight, ipGray, hr);
+			hr := F_VN_ImageAverage(ipGray, aAvg, hr);
+			fBackground := 0.5 * (fBackground + aAvg[0]);
+			hr := F_VN_ResetRoi(ipGray, hr);
+		END_IF
+
+		fThresholdUsed := MIN(255.0, MAX(0.0, fBackground + fThresholdOffset));
+
+		hr := F_VN_Threshold(ipGray, ipBinary, fThresholdUsed, 255, TCVN_TT_BINARY, hr);
+		hr := F_VN_FindContours(ipBinary, ipContours, hr);
+		hr := F_VN_GetNumberOfElements(ipContours, nContours, hr);
+		IF SUCCEEDED(hr) THEN
+			nContourCount := ULINT_TO_UDINT(nContours);
+		END_IF
+
+		// Single-pass bounding box across contours >= fMinBlobArea
+		IF SUCCEEDED(hr) AND (nContours > 0) THEN
+			nScanLimit := MIN(nContours, cMaxContoursToScan);
+			FOR nIdx := 0 TO nScanLimit - 1 DO
+				hr := F_VN_GetAt_ITcVnContainer(ipContours, ipContour, nIdx, hr);
+				hr := F_VN_ContourArea(ipContour, fArea, hr);
+				IF SUCCEEDED(hr) AND (fArea >= fMinBlobEff) THEN
+					hr := F_VN_UprightBoundingRectangle(ipContour, stRect, hr);
+					IF SUCCEEDED(hr) AND (stRect.nWidth > 0) AND (stRect.nHeight > 0) THEN
+						IF NOT bLegoDetected THEN
+							nXMin         := stRect.nX;
+							nYMin         := stRect.nY;
+							nXMax         := stRect.nX + stRect.nWidth  - 1;
+							nYMax         := stRect.nY + stRect.nHeight - 1;
+							bLegoDetected := TRUE;
+						ELSE
+							nXMin := MIN(nXMin, stRect.nX);
+							nYMin := MIN(nYMin, stRect.nY);
+							nXMax := MAX(nXMax, stRect.nX + stRect.nWidth  - 1);
+							nYMax := MAX(nYMax, stRect.nY + stRect.nHeight - 1);
+						END_IF
+					END_IF
+				END_IF
+				Tc3_Module.FW_SafeRelease(ADR(ipContour));
+			END_FOR
+
+			IF SUCCEEDED(hr) AND bLegoDetected THEN
+				nHighestLightY := UDINT_TO_DINT(nYMin);
+				nLowestLightY  := UDINT_TO_DINT(nYMax);
+				nHeightPx      := (nLowestLightY - nHighestLightY) + 1;
+				nHeightDeltaPx := nHeightPx - nTargetHeightPixels;
+				IF nTargetHeightPixels > 0 THEN
+					fCurrentDeviationPercent := (DINT_TO_LREAL(nHeightDeltaPx) / DINT_TO_LREAL(nTargetHeightPixels)) * 100.0;
+					bLegoConnected           := (ABS(fCurrentDeviationPercent) <= ABS(fDeviationPercent));
+				ELSE
+					fCurrentDeviationPercent := 0.0;
+					bLegoConnected           := FALSE;
+				END_IF
+			END_IF
+		END_IF
+
+		// Build clean RGB image, export clean copies for HeadRotateVision, then draw height overlays
+		IF SUCCEEDED(hr) THEN
+			CASE stImageInfo.stPixelFormat.ePixelEncoding OF
+				ETcVnPixelEncoding.TCVN_PE_BAYER_RG:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipResult, TCVN_CST_BAYER_RG_TO_RGB, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_GR:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipResult, TCVN_CST_BAYER_GR_TO_RGB, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_GB:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipResult, TCVN_CST_BAYER_GB_TO_RGB, hr);
+				ETcVnPixelEncoding.TCVN_PE_BAYER_BG:
+					hr := F_VN_ConvertColorSpace(ipImageRaw, ipResult, TCVN_CST_BAYER_BG_TO_RGB, hr);
+			ELSE
+				IF stImageInfo.stPixelFormat.nChannels = 1 THEN
+					hr := F_VN_ConvertColorSpace(ipGray, ipResult, TCVN_CST_GRAY_TO_RGB, hr);
+				ELSE
+					hr := F_VN_CopyImage(ipImageRaw, ipResult, hr);
+				END_IF
+			END_CASE
+
+			// Save untouched RGB and binary images for HeadRotateVision
+			Tc3_Module.FW_SafeRelease(ADR(ipCleanRgb));
+			Tc3_Module.FW_SafeRelease(ADR(ipCleanBinary));
+			hr := F_VN_CopyImage(ipResult, ipCleanRgb, hr);
+			hr := F_VN_CopyImage(ipBinary, ipCleanBinary, hr);
+
+			IF (nImageWidth > 1) AND (nImageHeight > 1) AND bLegoDetected THEN
+				IF bLegoConnected THEN aBoxColor := aGreen; ELSE aBoxColor := aRed; END_IF
+				hr := F_VN_DrawRectangle(nXMin, nYMin, nXMax, nYMax, ipResult, aBoxColor, 3, hr);
+			END_IF
+
+			hr := F_VN_CopyIntoDisplayableImage(ipResult, ipImageDisp,  hr);
+			hr := F_VN_CopyIntoDisplayableImage(ipBinary, ipBinaryDisp, hr);
+		END_IF
+
+		// Release temporary COM interfaces (ipCleanRgb & ipCleanBinary remain valid until next capture)
+		Tc3_Module.FW_SafeRelease(ADR(ipContour));
+		Tc3_Module.FW_SafeRelease(ADR(ipContours));
+		Tc3_Module.FW_SafeRelease(ADR(ipGray));
+		//Tc3_Module.FW_SafeRelease(ADR(ipResult));
+		//Tc3_Module.FW_SafeRelease(ADR(ipBinary));
+		Tc3_Module.FW_SafeRelease(ADR(ipImageRaw));
+
+		nLastHr := hr;
+		bBusy   := FALSE;
+		IF SUCCEEDED(hr) THEN
+			nLoaded   := nLoaded + 1;
+			nLogCount := nLogCount + 1;
+
+			FOR iLog := cLogSize TO 2 BY -1 DO
+				aLogTriggerNo[iLog]    := aLogTriggerNo[iLog - 1];
+				aLogHeightPx[iLog]     := aLogHeightPx[iLog - 1];
+				aLogDeviationPct[iLog] := aLogDeviationPct[iLog - 1];
+				aLogConnected[iLog]    := aLogConnected[iLog - 1];
+				aLogTopY[iLog]         := aLogTopY[iLog - 1];
+				aLogBottomY[iLog]      := aLogBottomY[iLog - 1];
+			END_FOR
+			aLogTriggerNo[1]    := nLoaded;
+			aLogHeightPx[1]     := nHeightPx;
+			aLogDeviationPct[1] := fCurrentDeviationPercent;
+			aLogConnected[1]    := bLegoDetected AND bLegoConnected;
+			aLogTopY[1]         := nHighestLightY;
+			aLogBottomY[1]      := nLowestLightY;
+
+			bDone := TRUE;
+			IF NOT bLegoDetected THEN
+				sLastStatusText := 'No Lego Detected';
+			ELSIF bLegoConnected THEN
+				sLastStatusText := 'OK - Lego Connected';
+			ELSE
+				sLastStatusText := 'NOK - Height Out of Tolerance';
+			END_IF
+		ELSE
+			nErrorCount     := nErrorCount + 1;
+			bError          := TRUE;
+			sLastStatusText := 'Vision Pipeline Error';
+		END_IF
+		nState := 0;
+END_CASE]]></ST>
+    </Implementation>
+    <Method Name="FB_exit" Id="{c5c0f0d9-b5e4-4480-bc88-30397d6d7cee}">
+      <Declaration><![CDATA[METHOD FB_exit : BOOL
+VAR_INPUT
+	bInCopyCode : BOOL; // TRUE if exiting an instance that will be copied (online change)
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF NOT bInCopyCode THEN
+	Tc3_Module.FW_SafeRelease(ADR(ipContour));
+	Tc3_Module.FW_SafeRelease(ADR(ipContours));
+	Tc3_Module.FW_SafeRelease(ADR(ipImageRaw));
+	Tc3_Module.FW_SafeRelease(ADR(ipImageDrain));
+	Tc3_Module.FW_SafeRelease(ADR(ipGray));
+	Tc3_Module.FW_SafeRelease(ADR(ipBinary));
+	Tc3_Module.FW_SafeRelease(ADR(ipResult));
+	Tc3_Module.FW_SafeRelease(ADR(ipCleanRgb));
+	Tc3_Module.FW_SafeRelease(ADR(ipCleanBinary));
+	Tc3_Module.FW_SafeRelease(ADR(ipImageDisp));
+	Tc3_Module.FW_SafeRelease(ADR(ipBinaryDisp));
+END_IF
+FB_exit := TRUE;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

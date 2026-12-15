@@ -1,0 +1,33 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="GvlXplanar" Id="{b008f689-7bc2-4e11-999c-15b0bcafff17}">
+    <Declaration><![CDATA[//***************************** Beckhoff TwinCAT Examples **********************************
+//                                                                                        	
+//************************************* WARNING ********************************************
+// This program is only an example. If it is used as a control program in any real        	
+// application, Beckhoff is not responsible for any malfunction, loss or damage           	
+// which could arise by using this program!                                               	
+//
+
+///Xplanar global data (bound explicitly to PlcTask 10 ms so PLCTOMC never lands in VisionTask)
+{attribute 'TcContextName' := 'PlcTask'}
+VAR_GLOBAL
+	fbXplanarSystem: FB_XplanarSystem; //Xplanar control
+	
+	fbXplanarIoEnviroment: Tc3_XPlanarUtility.FB_TcIoXPlanarEnvironment; //Xplanar io environment update
+	
+	fbEnvironment: Tc3_Mc3PlanarMotion.MC_PlanarEnvironment; //Xplanar Environment
+		         	
+	fbGroup: Tc3_Mc3PlanarMotion.MC_PlanarGroup; //Xplanar Group
+	fbGroupFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Group feedback
+
+	afbTracks: ARRAY[1..xplanarParam.cuiNoTracks] OF Tc3_Mc3PlanarMotion.MC_PlanarTrack; //Xplanar tracks
+
+	afbMovers: ARRAY[1..xplanarParam.cuiNoMovers] OF Tc3_Mc3PlanarMotion.MC_PlanarMover; //Xplanar Mover
+	
+	stObjectList: ST_OidList; //Object id list for debug
+	
+	bReady: BOOL; //System is ready
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

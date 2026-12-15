@@ -1,0 +1,670 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="MAIN" Id="{725a5d06-02f9-4685-93fa-8780ad3772ad}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    // Motor 1
+    axis1 : AXIS_REF;
+    fbPower1 : MC_Power;
+    fbStop1 : MC_Stop;
+    fbReset1 : MC_Reset;
+    fbMoveAbsolute1 : MC_MoveAbsolute;
+
+    // Motor 2
+    axis2 : AXIS_REF;
+    fbPower2 : MC_Power;
+    fbStop2 : MC_Stop;
+    fbReset2 : MC_Reset;
+    fbMoveRelative2 : MC_MoveRelative;
+
+	fbRotReadStart  : FB_ReadAdsSymByName;
+	fbRotReadAngle  : FB_ReadAdsSymByName;
+	fbRotClearStart : FB_WriteAdsSymByName;
+	fbRotWriteDone  : FB_WriteAdsSymByName;
+	fbRotPollTimer  : TON;
+	fbRotMoveTimer  : TON;
+	
+	RotState        : INT := 0;
+	RotStart        : BOOL;
+	RotAngle        : LREAL;
+	RotVelocity     : LREAL := 1080;
+	RotMoveTimeout  : TIME := T#30S;
+	
+	ReadRotStart    : BOOL;
+	ReadRotAngle    : BOOL;
+	ClearRotStart   : BOOL;
+	WriteRotDone    : BOOL;
+
+    // Common controls
+    enableAxis   : BOOL;
+    executeStop  : BOOL;
+    executeReset : BOOL;
+    executeMove  : BOOL;
+    runCycle     : BOOL;
+
+    override : LREAL := 100;
+    velocity : LREAL := 2400;
+
+    position1 : LREAL := 5000;
+    position2 : LREAL := 5000;
+
+    state : INT := 0;
+    stopRequest : BOOL;
+	
+	// Homing
+	HomeSwitch1 AT %I* : BOOL;
+	
+	Homed1          : BOOL := FALSE;
+	HomingActive    : BOOL := FALSE;
+	HomeStop        : BOOL := FALSE;
+	HomeBackoffVelocity : LREAL := 1200;
+	HomeVelocity    : LREAL := 720;
+	HomeTimeout     : TIME := T#300S;
+	
+	fbHomeMove1     : MC_MoveVelocity;
+	fbSetPosition1  : MC_SetPosition;
+	fbHomeTimer     : TON;
+HomeBackoffDistance : LREAL := 50;
+fbHomeBackoff1      : MC_MoveRelative;
+	//------ADS--------
+	
+	
+    fbReadStart  : FB_ReadAdsSymByName;
+    fbWriteStart : FB_WriteAdsSymByName;
+    fbWriteDone  : FB_WriteAdsSymByName;
+	
+	sXPlanarNetID : T_AmsNetId := '10.75.6.33.1.1';
+	TestWriteStart : BOOL := FALSE;
+	TestWriteDone  : BOOL := FALSE;
+	
+	bFalse : BOOL := FALSE;
+	bTrue  : BOOL := TRUE;
+	StartPress : BOOL;
+	TestRead   : BOOL;
+	
+	AdsBusy    : BOOL;
+	AdsError   : BOOL;
+	AdsErrorID : UDINT;
+	EnableADS : BOOL := FALSE;
+	// Pressing positions
+	PressPosition1   : LREAL := -9700;
+	PressPosition2   : LREAL := 5000;
+	
+	RetractPosition1 : LREAL := -7000;
+	RetractPosition2 : LREAL := -5000;
+	
+	// Pressing status
+	PressExecute  : BOOL := FALSE;
+	PressFinished : BOOL := FALSE;
+	PressFault    : BOOL := FALSE;
+	
+	// Pressing status
+	RotExecute  : BOOL := FALSE;
+	RotFinished : BOOL := FALSE;
+	RotFault    : BOOL := FALSE;
+	
+	
+	// Timers
+	fbPollTimer  : TON;
+	fbPressTimer : TON;
+	
+	PollInterval : TIME := T#100MS;
+	PressTimeout : TIME := T#10M;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Enable motors
+fbPower1(
+    Axis := axis1,
+    Enable := enableAxis,
+    Enable_Positive := enableAxis,
+    Enable_Negative := enableAxis,
+    Override := override
+);
+
+fbPower2(
+    Axis := axis2,
+    Enable := enableAxis,
+    Enable_Positive := enableAxis,
+    Enable_Negative := enableAxis,
+    Override := override
+);
+
+// Reset motor errors
+fbReset1(Axis := axis1, Execute := executeReset);
+fbReset2(Axis := axis2, Execute := executeReset);
+
+// Motor 1 timers
+fbPollTimer(IN := state = 10, PT := PollInterval);
+fbPressTimer(IN := (state >= 50) AND (state <= 80), PT := PressTimeout);
+
+HomingActive := (state >= 1) AND (state <= 9);
+fbHomeTimer(IN := HomingActive, PT := HomeTimeout);
+
+// Motor 1 fault handling
+IF executeStop
+    OR fbMoveAbsolute1.Error
+    OR fbMoveAbsolute1.CommandAborted
+    OR fbPower1.Error
+    OR fbPressTimer.Q THEN
+
+    PressFault := TRUE;
+    state := 900;
+END_IF
+
+IF (state >= 30) AND (state <= 110) THEN
+    IF NOT fbPower1.Status OR NOT runCycle THEN
+        PressFault := TRUE;
+        state := 900;
+    END_IF
+END_IF
+
+TestRead := FALSE;
+TestWriteStart := FALSE;
+TestWriteDone := FALSE;
+
+IF NOT fbPower1.Status OR executeReset THEN
+    Homed1 := FALSE;
+END_IF
+
+IF HomingActive THEN
+    IF fbHomeTimer.Q
+        OR fbHomeMove1.Error
+        OR fbSetPosition1.Error
+        OR fbStop1.Error
+        OR NOT fbPower1.Status
+        OR NOT runCycle
+        OR executeReset THEN
+
+        Homed1 := FALSE;
+        PressFault := TRUE;
+        state := 900;
+    END_IF
+
+    IF fbHomeBackoff1.Error THEN
+        Homed1 := FALSE;
+        PressFault := TRUE;
+        state := 900;
+    END_IF
+
+    IF (state = 8) AND fbHomeBackoff1.CommandAborted THEN
+        Homed1 := FALSE;
+        PressFault := TRUE;
+        state := 900;
+    END_IF
+
+    IF ((state = 2) OR (state = 5)) AND fbHomeMove1.CommandAborted THEN
+        Homed1 := FALSE;
+        PressFault := TRUE;
+        state := 900;
+    END_IF
+END_IF
+
+// Motor 1 homing and pressing sequence
+CASE state OF
+    0: // Wait for motor 1
+        executeMove := FALSE;
+        PressExecute := FALSE;
+        PressFinished := FALSE;
+
+        IF runCycle
+            AND NOT PressFault
+            AND NOT executeStop
+            AND fbPower1.Status
+            AND NOT fbStop1.Busy
+            AND NOT fbMoveAbsolute1.Busy THEN
+
+            IF NOT Homed1 THEN
+                state := 1;
+            ELSE
+                state := 10;
+            END_IF
+        END_IF
+
+    1: // Check the home switch
+        IF HomeSwitch1 THEN
+            state := 3;
+        ELSE
+            state := 2;
+        END_IF
+
+    2: // Move toward the home switch
+        IF HomeSwitch1 THEN
+            state := 3;
+        END_IF
+
+    3: // Stop at the home switch
+        IF fbStop1.Done THEN
+            state := 4;
+        END_IF
+
+    4: // Release the stop before backing off
+        IF NOT fbStop1.Busy THEN
+            state := 5;
+        END_IF
+
+    5: // Back off until the switch releases
+        IF NOT HomeSwitch1 THEN
+            state := 6;
+        END_IF
+
+    6: // Stop after backing off
+        IF fbStop1.Done THEN
+            state := 7;
+        END_IF
+
+    7: // Release the stop before the additional backoff
+        IF NOT fbStop1.Busy THEN
+            IF NOT HomeSwitch1 THEN
+                state := 8;
+            ELSE
+                PressFault := TRUE;
+                state := 900;
+            END_IF
+        END_IF
+
+    8: // Move an additional distance away from the switch
+        IF fbHomeBackoff1.Done THEN
+            state := 9;
+        END_IF
+
+    9: // Set the current position to zero
+        IF fbSetPosition1.Done THEN
+            Homed1 := TRUE;
+            state := 10;
+        END_IF
+
+    10: // Poll for a press request
+        IF NOT runCycle THEN
+            state := 0;
+        ELSIF EnableADS AND fbPollTimer.Q THEN
+            TestRead := TRUE;
+            state := 20;
+        END_IF
+
+    20: // Wait for the StartPress read
+        IF NOT fbReadStart.bBusy THEN
+            IF fbReadStart.bError THEN
+                PressFault := TRUE;
+                state := 900;
+            ELSIF NOT runCycle THEN
+                state := 0;
+            ELSIF StartPress AND fbPower1.Status THEN
+                state := 30;
+            ELSE
+                state := 10;
+            END_IF
+        END_IF
+
+    30: // Clear StartPress on the other PC
+        TestWriteStart := TRUE;
+        state := 40;
+
+    40: // Wait for the StartPress write
+        IF NOT fbWriteStart.bBusy THEN
+            IF fbWriteStart.bError THEN
+                PressFault := TRUE;
+                state := 900;
+            ELSE
+                PressExecute := TRUE;
+                state := 50;
+            END_IF
+        END_IF
+
+    50: // Move motor 1 to the pressing position
+        IF NOT fbMoveAbsolute1.Busy AND NOT fbStop1.Busy THEN
+            position1 := PressPosition1;
+            executeMove := TRUE;
+            state := 60;
+        END_IF
+
+    60: // Wait for the pressing movement
+        IF fbMoveAbsolute1.Done THEN
+            executeMove := FALSE;
+            state := 70;
+        END_IF
+
+    70: // Retract motor 1
+        IF NOT fbMoveAbsolute1.Busy AND NOT fbStop1.Busy THEN
+            position1 := RetractPosition1;
+            executeMove := TRUE;
+            state := 80;
+        END_IF
+
+    80: // Wait for retraction
+        IF fbMoveAbsolute1.Done THEN
+            executeMove := FALSE;
+            PressExecute := FALSE;
+            PressFinished := TRUE;
+            state := 90;
+        END_IF
+
+    90: // Write PressDone to the other PC
+        TestWriteDone := TRUE;
+        state := 100;
+
+    100: // Wait for the PressDone write
+        IF NOT fbWriteDone.bBusy THEN
+            IF fbWriteDone.bError THEN
+                PressFault := TRUE;
+                state := 900;
+            ELSE
+                state := 110;
+            END_IF
+        END_IF
+
+    110: // Complete the press cycle
+        PressFinished := FALSE;
+        PressExecute := FALSE;
+        state := 0;
+
+    900: // Press fault
+        executeMove := FALSE;
+        PressExecute := FALSE;
+        PressFinished := FALSE;
+        runCycle := FALSE;
+        Homed1 := FALSE;
+
+        IF executeReset
+            AND NOT executeStop
+            AND NOT fbReadStart.bBusy
+            AND NOT fbWriteStart.bBusy
+            AND NOT fbWriteDone.bBusy
+            AND NOT fbMoveAbsolute1.Error
+            AND NOT fbPower1.Error
+            AND NOT fbMoveAbsolute1.CommandAborted THEN
+
+            PressFault := FALSE;
+            state := 0;
+        END_IF
+
+ELSE
+    executeMove := FALSE;
+    PressFault := TRUE;
+    state := 900;
+END_CASE
+
+// Motor 2 rotation timers and fault handling
+fbRotPollTimer(
+    IN := (RotState = 0) AND runCycle AND EnableADS
+          AND fbPower2.Status AND NOT executeStop AND NOT PressFault,
+    PT := PollInterval
+);
+
+fbRotMoveTimer(IN := RotState = 40, PT := RotMoveTimeout);
+
+ReadRotStart := FALSE;
+ReadRotAngle := FALSE;
+ClearRotStart := FALSE;
+WriteRotDone := FALSE;
+RotFinished := FALSE;
+
+IF (RotState > 0) AND (RotState < 900) THEN
+    IF executeStop
+        OR executeReset
+        OR PressFault
+        OR NOT runCycle
+        OR NOT EnableADS
+        OR NOT fbPower2.Status
+        OR fbPower2.Error
+        OR fbStop2.Error
+        OR fbMoveRelative2.Error
+        OR fbMoveRelative2.CommandAborted
+        OR fbRotMoveTimer.Q THEN
+
+        RotFault := TRUE;
+        RotState := 900;
+    END_IF
+END_IF
+
+// Motor 2 rotation sequence
+CASE RotState OF
+    0: // Poll for a rotation request
+        IF fbRotPollTimer.Q
+            AND NOT executeReset
+            AND NOT fbPower2.Error
+            AND NOT fbStop2.Error
+            AND NOT fbStop2.Busy
+            AND NOT fbMoveRelative2.Busy THEN
+
+            ReadRotStart := TRUE;
+            RotState := 10;
+        END_IF
+
+    10: // Read the angle when a request arrives
+        IF NOT fbRotReadStart.bBusy THEN
+            IF fbRotReadStart.bError THEN
+                RotFault := TRUE;
+                RotState := 900;
+            ELSIF RotStart THEN
+                ReadRotAngle := TRUE;
+                RotState := 20;
+            ELSE
+                RotState := 0;
+            END_IF
+        END_IF
+
+    20: // Clear StartRot after capturing the requested angle
+        IF NOT fbRotReadAngle.bBusy THEN
+            IF fbRotReadAngle.bError OR NOT (RotVelocity > 0.0) THEN
+                RotFault := TRUE;
+                RotState := 900;
+            ELSE
+                ClearRotStart := TRUE;
+                RotState := 30;
+            END_IF
+        END_IF
+
+    30: // Wait for the StartRot write before moving
+        IF NOT fbRotClearStart.bBusy THEN
+            IF fbRotClearStart.bError THEN
+                RotFault := TRUE;
+                RotState := 900;
+            ELSIF NOT fbStop2.Busy AND NOT fbMoveRelative2.Busy THEN
+                RotState := 40;
+            END_IF
+        END_IF
+
+    40: // Wait for the relative move to finish
+        IF fbMoveRelative2.Done THEN
+            WriteRotDone := TRUE;
+            RotState := 50;
+        END_IF
+
+    50: // Wait for the RotDone write
+        IF NOT fbRotWriteDone.bBusy THEN
+            IF fbRotWriteDone.bError THEN
+                RotFault := TRUE;
+                RotState := 900;
+            ELSE
+                RotFinished := TRUE;
+                RotState := 0;
+            END_IF
+        END_IF
+
+    900: // Rotation fault
+        IF executeReset
+            AND NOT executeStop
+            AND NOT fbRotReadStart.bBusy
+            AND NOT fbRotReadAngle.bBusy
+            AND NOT fbRotClearStart.bBusy
+            AND NOT fbRotWriteDone.bBusy
+            AND NOT fbPower2.Error
+            AND NOT fbStop2.Error
+            AND NOT fbMoveRelative2.Busy
+            AND NOT fbMoveRelative2.Error
+            AND NOT fbMoveRelative2.CommandAborted THEN
+
+            RotFault := FALSE;
+            RotState := 0;
+        END_IF
+
+ELSE
+    RotFault := TRUE;
+    RotState := 900;
+END_CASE
+
+RotExecute := RotState = 40;
+
+// Stop motors
+stopRequest := NOT runCycle OR executeStop OR PressFault;
+HomeStop := (state = 3) OR (state = 6);
+
+fbStop1(
+    Axis := axis1,
+    Execute := (stopRequest OR HomeStop) AND fbPower1.Status,
+    Deceleration := 0,
+    Jerk := 0
+);
+
+fbStop2(
+    Axis := axis2,
+    Execute := (stopRequest OR RotFault OR executeReset) AND fbPower2.Status,
+    Deceleration := 0,
+    Jerk := 0
+);
+
+// Home motor 1
+IF state = 5 THEN
+    fbHomeMove1(
+        Axis := axis1,
+        Execute := HomeSwitch1 AND NOT stopRequest,
+        Velocity := HomeBackoffVelocity,
+        Acceleration := 0,
+        Deceleration := 0,
+        Jerk := 0,
+        Direction := Tc2_MC2.MC_Negative_Direction,
+        BufferMode := MC_BufferMode.MC_Aborting
+    );
+ELSE
+    fbHomeMove1(
+        Axis := axis1,
+        Execute := (state = 2) AND NOT HomeSwitch1 AND NOT stopRequest,
+        Velocity := HomeVelocity,
+        Acceleration := 0,
+        Deceleration := 0,
+        Jerk := 0,
+        Direction := Tc2_MC2.MC_Positive_Direction,
+        BufferMode := MC_BufferMode.MC_Aborting
+    );
+END_IF
+
+fbHomeBackoff1(
+    Axis := axis1,
+    Execute := (state = 8) AND NOT stopRequest,
+    Distance := -HomeBackoffDistance,
+    Velocity := HomeBackoffVelocity,
+    Acceleration := 0,
+    Deceleration := 0,
+    Jerk := 0,
+    BufferMode := MC_BufferMode.MC_Aborting
+);
+
+fbSetPosition1(
+    Axis := axis1,
+    Execute := (state = 9) AND NOT stopRequest,
+    Position := 0.0,
+    Mode := FALSE
+);
+
+// Press and retract with motor 1
+fbMoveAbsolute1(
+    Axis := axis1,
+    Execute := executeMove AND NOT stopRequest AND Homed1,
+    Position := position1,
+    Velocity := velocity,
+    Acceleration := 0,
+    Deceleration := 0,
+    Jerk := 0,
+    BufferMode := MC_BufferMode.MC_Aborting
+);
+
+// Rotate motor 2 by the requested angle
+fbMoveRelative2(
+    Axis := axis2,
+    Execute := RotExecute AND NOT stopRequest AND NOT RotFault
+               AND NOT executeReset AND fbPower2.Status AND NOT fbStop2.Busy,
+    Distance := RotAngle,
+    Velocity := RotVelocity,
+    Acceleration := 0,
+    Deceleration := 0,
+    Jerk := 0,
+    BufferMode := MC_BufferMode.MC_Aborting
+);
+
+// ADS press handshake
+fbReadStart(
+    bRead := TestRead,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Press.StartPress',
+    nDestAddr := ADR(StartPress),
+    nLen := SIZEOF(StartPress),
+    tTimeout := T#2S,
+    bBusy => AdsBusy,
+    bError => AdsError,
+    nErrorId => AdsErrorID
+);
+
+fbWriteStart(
+    bWrite := TestWriteStart,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Press.StartPress',
+    nSrcAddr := ADR(bFalse),
+    nLen := SIZEOF(bFalse),
+    tTimeout := T#2S
+);
+
+fbWriteDone(
+    bWrite := TestWriteDone,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Press.PressDone',
+    nSrcAddr := ADR(bTrue),
+    nLen := SIZEOF(bTrue),
+    tTimeout := T#2S
+);
+
+// ADS rotation handshake
+fbRotReadStart(
+    bRead := ReadRotStart,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Rot.StartRot',
+    nDestAddr := ADR(RotStart),
+    nLen := SIZEOF(RotStart),
+    tTimeout := T#2S
+);
+
+fbRotReadAngle(
+    bRead := ReadRotAngle,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Rot.Angle',
+    nDestAddr := ADR(RotAngle),
+    nLen := SIZEOF(RotAngle),
+    tTimeout := T#2S
+);
+
+fbRotClearStart(
+    bWrite := ClearRotStart,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Rot.StartRot',
+    nSrcAddr := ADR(bFalse),
+    nLen := SIZEOF(bFalse),
+    tTimeout := T#2S
+);
+
+fbRotWriteDone(
+    bWrite := WriteRotDone,
+    sNetId := sXPlanarNetID,
+    nPort := 851,
+    sVarName := 'GVL_Rot.RotDone',
+    nSrcAddr := ADR(bTrue),
+    nLen := SIZEOF(bTrue),
+    tTimeout := T#2S
+);]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

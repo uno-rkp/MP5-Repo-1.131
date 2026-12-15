@@ -1,0 +1,141 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_Response" Id="{a2cac68c-37d3-4b04-99f9-6633e21be0a8}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Response IMPLEMENTS ITF_Response
+
+VAR
+	_data: ST_RequestFeedback; //Local data
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Property Name="Active" Id="{0f629cac-4940-4816-8c14-69d0f1b2aa38}">
+      <Declaration><![CDATA[PROPERTY Active : BOOL]]></Declaration>
+      <Get Name="Get" Id="{6e5ee6de-13f0-4dd9-8776-4bc9f0c838c9}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Active:= _data.active;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{64aec338-7245-4621-9500-956c4cc4c2e8}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.active:= Active;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Property Name="Busy" Id="{51483fcd-ecf2-4fb1-b27e-31262a62b103}">
+      <Declaration><![CDATA[PROPERTY Busy : BOOL]]></Declaration>
+      <Get Name="Get" Id="{7cf1cb1c-0923-47ce-8ec1-b2f6a5a974ef}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Busy:= _data.busy;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{195e5662-4ae2-40c9-ba1a-ff846e77db2e}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.busy:= Busy;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Property Name="Done" Id="{37e0d9ad-caba-49d0-b640-cec6d8768dfc}">
+      <Declaration><![CDATA[PROPERTY Done : BOOL]]></Declaration>
+      <Get Name="Get" Id="{eb119425-dd40-4658-a4bf-1f520be99b1d}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Done:= _data.done;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{da0f7c89-c4eb-4c17-8efe-e733f54c1514}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.busy:= false;
+_data.done:= Done;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Property Name="Error" Id="{fcf14d13-eff3-4b2a-946e-8f38f13a9ab9}">
+      <Declaration><![CDATA[PROPERTY Error : BOOL]]></Declaration>
+      <Get Name="Get" Id="{26df3ec6-c93b-46a0-b5eb-9a13e64b9e29}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Error:= _data.error;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{1a5123f2-2d80-4a50-9254-02aa539a0211}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.busy:= false;
+_data.error:= Error;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Property Name="ErrorId" Id="{1deca8c8-1ba2-4353-9f4d-4be173122d5a}">
+      <Declaration><![CDATA[PROPERTY ErrorId : UDINT]]></Declaration>
+      <Get Name="Get" Id="{dfe00ee2-c1e9-470d-a24d-ba6c2b12ae33}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[ErrorId:= _data.errorId;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{e2bcef6e-8ccb-4f99-8316-b67f4c7db665}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.errorId:= ErrorId;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Property Name="ErrorText" Id="{0e584f8f-e271-45c6-8703-561a6ece2823}">
+      <Declaration><![CDATA[PROPERTY ErrorText : STRING]]></Declaration>
+      <Get Name="Get" Id="{1ccd5995-30bc-4e15-9ba6-5335ab1b6c3d}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[ErrorText:= _data.errorText;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{6544fcde-daf1-4827-ae81-a0936f4467f9}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[_data.errorText:= ErrorText;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Method Name="InitAll" Id="{26562a86-f5e2-4f25-a807-175fd3005dba}">
+      <Declaration><![CDATA[METHOD InitAll
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[_data.active:= FALSE;
+_data.busy:= FALSE;
+_data.done:= FALSE;
+_data.error:= FALSE;
+_data.errorId:= 0;
+_data.errorText:= '';]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

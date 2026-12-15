@@ -1,0 +1,1153 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_Mover" Id="{c928e549-388a-4e6e-a8c8-ef6d871c473f}" SpecialFunc="None">
+    <Declaration><![CDATA[//***************************** Beckhoff TwinCAT Examples **********************************
+//                                                                                        	
+//************************************* WARNING ********************************************
+// This program is only an example. If it is used as a control program in any real        	
+// application, Beckhoff is not responsible for any malfunction, loss or damage           	
+// which could arise by using this program!                                               	
+//
+
+{attribute 'no_assign'}
+///Mover functions to manual control the mover
+FUNCTION_BLOCK FB_Mover
+VAR_INPUT
+	uiMoverNo: UINT; //Mover no (index at GvlXplanar.afbMovers)
+END_VAR
+VAR
+	//Status for hmi
+	bEnabled: BOOL; //Mover enabled
+	bMoverError: BOOL; //Mover error
+	uiTrackNo: UINT; //Actual track no
+	bTrackError: BOOL; //Error at act. track
+	
+	udiErrorObject: UDINT; //Oid for eg. ca object
+	sErrorObject: STRING; //Oid for eg. ca object
+	
+	//Demo functions
+	stEnable: ST_SeqCommand; //Sequence control
+	stDisable: ST_SeqCommand; //Sequence control
+	stReset: ST_SeqCommand; //Sequence control
+	stFreeMove: ST_SeqCommand; //Sequence control
+	stJoinTrack: ST_SeqCommand; //Sequence control
+	stMoveOnTrack: ST_SeqCommand; //Sequence control
+	stLeaveTrack: ST_SeqCommand; //Sequence control
+	stHalt: ST_SeqCommand; //Sequence control
+	stMoveZ: ST_SeqCommand; //Sequence control
+	
+	lrFreeMove_X: LREAL:= 120; //Function parameter
+	lrFreeMove_Y: LREAL:= 120; //Function parameter
+	lrFreeMove_C: LREAL:= 0; //Function parameter
+	lrMovePosZ: LREAL:= 2; //Function parameter
+	lrMoveVeloZ: LREAL:= 2; //Function parameter
+	lrFreeMoveVelocity: LREAL:= 100; //Function parameter
+	
+	uiJoinTrackNo: UINT:= 1; //Function parameter
+	
+	uiMoveOnTrack: UINT:= 1; //Function parameter
+	lrMoveOnTrackPosition: LREAL:= 700; //Function parameter
+	lrMoveOnTrackVelocity: LREAL:= 100; //Function parameter
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Folder Name="01_FunctionSeq" Id="{9f2aff47-1bd6-401b-baee-d2a502df835e}" />
+    <Method Name="Disable" Id="{a20d98d0-32b0-48e5-a070-0a264ac2053a}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Disable mover
+METHOD Disable : BOOL
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+
+		
+	110: //Disable
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].Disable(commandFeedback:= moverFeedback);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Enable" Id="{8524bddb-2fb1-4634-9ab0-9a258e7ca085}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Enable and reset mover
+METHOD Enable : BOOL
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Start enable
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.State = MC_PLANAR_STATE.Error THEN
+			//Mover need reset
+			_iState:= 120;
+		ELSE
+			_iState:= 130;
+		END_IF
+		
+		
+	120: //Reset
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].Reset(commandFeedback:= moverFeedback);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 130;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+
+		
+	130: //Enable
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].Enable(commandFeedback:= moverFeedback);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="FreeMove" Id="{d85855cc-4fc0-40be-88a6-7feb7d11efa2}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Free movement (XY)
+METHOD FreeMove : BOOL
+VAR_INPUT
+	lrTargetPosition_X: LREAL; //Target position 
+	lrTargetPosition_Y: LREAL; //Target position 
+	lrTargetPosition_C: LREAL; //Target position 
+	lrVelocity: LREAL; //Velocity
+END_VAR
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_stPosition: Tc3_Physics.PositionXYC; //Target position
+	_stConstraint: DynamicConstraint_PathXY; //Mover dynamics
+	_stMoveToPositionOptions: ST_MoveToPositionOptions; //Move options
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Check if on track
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.CommandMode<>MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+			_iState:= 120;
+		ELSE
+			_iErrorState:= _iState;
+			_udiError:= 0;
+			_iState:= 900;
+		END_IF
+		
+		
+	120: //Freemovement
+		IF _bEntry THEN
+			_stPosition.SetValuesXYC(x:= lrTargetPosition_X, y:= lrTargetPosition_Y, c:= lrTargetPosition_C);
+			_stMoveToPositionOptions.useOrientation:= True;
+			_stConstraint.V:= lrVelocity;
+			GvlXplanar.afbMovers[uiMoverNo].MoveToPosition(commandFeedback:= moverFeedback, targetPosition:= _stPosition, constraint:= _stConstraint, options:= _stMoveToPositionOptions);	
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Halt" Id="{2aabd190-9392-46c9-81e4-c2c78629575c}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Halt mover
+METHOD Halt : BOOL
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_stConstraint: DynamicConstraint_PathXY; //Mover dynamics
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110: //Halt
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].Halt(commandFeedback:= moverFeedback, constraint:= _stConstraint);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="JoinTrack" Id="{3e82f9b1-b18b-4ce9-bdbd-0cee53b8bd6e}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Join track. If allready on track leave before
+METHOD JoinTrack : BOOL
+VAR_INPUT
+	uiTrackNo: UINT; //Track to join
+END_VAR
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_uiTrackNo: UINT; //Actual track no
+	_fbLeavePosition: PositionXYC; //Where to go when leave track
+	_stConstraint: DynamicConstraint_PathXY; //Mover dynamics
+	_stJoinTrackOptions: ST_JoinTrackOptions; //Join options
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+VAR
+	_uiX: UINT;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Check if already on track
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.CommandMode <> MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+			//Mover not at track
+			_iState:= 120;
+		ELSE
+			//Mover allready on track, find actual track no
+			_uiTrackNo:= 0;
+			FOR _uiX:= 1 TO Tc3_XPlanarUtility.Param_TcIoXPlanarEnvironment.MaxTracks DO
+				IF GvlXplanar.afbTracks[_uiX].MCTOPLC_STD.TrackOID=GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.SETONTRACK.TrackOID THEN
+					_uiTrackNo:= _uiX;
+					EXIT;
+				END_IF
+			END_FOR
+			IF uiTrackNo<=0 OR uiTrackNo>Tc3_XPlanarUtility.Param_TcIoXPlanarEnvironment.MaxTracks THEN
+				_iErrorState:= _iState;
+				_udiError:= 0;
+				_iState:= 900;
+			ELSIF uiTrackNo=_uiTrackNo THEN
+				//Allready on the right track
+				_iState:= 300;
+			ELSE
+				//Leave track
+				_iState:= 130;
+			END_IF
+		END_IF
+		
+		
+	120: //Join track
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].JoinTrack(commandFeedback:= moverFeedback, targetTrack:= GvlXplanar.afbTracks[uiTrackNo] ,constraint:= _stConstraint, options:= _stJoinTrackOptions);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+
+		
+	130: //Leave track
+		IF _bEntry THEN
+			_fbLeavePosition.SetValuesXY(x:= GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.ACT.ActPos.x , y:= GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.ACT.ActPos.y);
+			GvlXplanar.afbMovers[uiMoverNo].LeaveTrack(commandFeedback:= moverFeedback, targetPosition:= _fbLeavePosition, 0, 0);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 110;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');		
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="LeaveTrack" Id="{8e006886-e892-4d23-a13f-c62b9eb46943}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Leave track and stay at actual position
+METHOD LeaveTrack : BOOL
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_fbLeavePosition: PositionXYC; //Where to go when leave track
+	_stConstraint: DynamicConstraint_PathXY; //Mover dynamics
+	_stLeaveTrackOptions: Tc3_Mc3PlanarMotion.ST_LeaveTrackOptions; //Options
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Check if already on track
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.CommandMode=MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+			//Mover at track
+			_iState:= 120;
+		ELSE
+			//Mover not at track
+			_iState:= 300;
+		END_IF
+		
+		
+	120: //Leave track
+		IF _bEntry THEN
+			_stLeaveTrackOptions.useOrientation:= TRUE;
+			_fbLeavePosition.SetValuesXYC(x:= GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.ACT.ActPos.x , y:= GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.ACT.ActPos.y, c:= 0);
+			GvlXplanar.afbMovers[uiMoverNo].LeaveTrack(commandFeedback:= moverFeedback, targetPosition:= _fbLeavePosition, constraint:= _stConstraint, options:= _stLeaveTrackOptions);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="M_MoveZ" Id="{b55c1bf5-8fb7-4f99-ae3a-46c1a6fac4e4}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Z movement (Z)
+METHOD M_MoveZ : BOOL
+VAR_INPUT
+	lrTargetPosition_Z: LREAL; //Target position 
+	lrVelocity: LREAL; //Velocity
+END_VAR
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_stConstraint: DynamicConstraint_PathXY; //Mover dynamics
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Check if on track
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.CommandMode<>MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+			_iState:= 120;
+		ELSE
+			_iErrorState:= _iState;
+			_udiError:= 0;
+			_iState:= 900;
+		END_IF
+		
+		
+	120: //Freemovement
+		IF _bEntry THEN
+			_stConstraint.V:= lrVelocity;
+			GvlXplanar.afbMovers[uiMoverNo].MoveZ(commandFeedback:= moverFeedback, targetPosition:= lrTargetPosition_Z, constraint:= _stConstraint);	
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="M_Reset" Id="{c628f35e-b955-44dd-9d12-c50164db11bb}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Reset mover
+METHOD M_Reset : BOOL
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110: //Reset
+		IF _bEntry THEN
+			GvlXplanar.afbMovers[uiMoverNo].Reset(commandFeedback:= moverFeedback);
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		END_IF
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="MoveOnTrack" Id="{99527d9d-fa75-486e-b746-26f09b6e6f2c}" FolderPath="01_FunctionSeq\">
+      <Declaration><![CDATA[///Move on track
+METHOD MoveOnTrack : BOOL
+VAR_INPUT
+	uiTargetTrackNo: UINT; //Destination track
+	lrTargetPosition: LREAL; //Target position at uiTargetTrackNo
+	lrVelocity: LREAL; //Velocity
+END_VAR
+VAR_IN_OUT
+	stCtrl: ST_SeqCommand; //Sequence control
+END_VAR
+VAR_INST
+	_iState: INT; //Seqence state
+	_iStatePrev: INT:= -1; //Previus state
+	_bEntry: BOOL; //State entry (os)
+	_iErrorState: INT; //Error state
+	_udiError: UDINT; //Error id
+	
+	_fbExecuteEdge: Tc2_Standard.R_TRIG; //Execute edge 
+	_stConstraint: Tc3_Physics.DynamicConstraint_PathXY; //Mover dynamics
+	_stMoveOnTrackOptions: Tc3_Mc3PlanarMotion.ST_MoveOnTrackOptions; //
+	moverFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedback
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Reset
+IF stCtrl.Reset THEN
+	_iState:= 0;	
+END_IF
+
+//Edge detect
+_fbExecuteEdge(CLK:= stCtrl.Execute);
+
+//Sequence
+_bEntry:= _iState<>_iStatePrev;
+_iStatePrev:= _iState;
+
+CASE _iState OF
+	0: //Init
+		IF NOT stCtrl.Reset THEN
+			_iState:= 100;
+		END_IF
+		
+		
+	100://Idle
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= FALSE;
+			stCtrl.Error:= FALSE;
+			udiErrorObject:= 0;
+			stCtrl.sError:= '';
+		END_IF
+		
+		IF stCtrl.Execute THEN
+			stCtrl.Busy:= TRUE;
+			_iState:= 110;
+		END_IF
+		
+		
+	110://Check if on track
+		IF GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.CommandMode=MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+			_iState:= 120;
+		ELSE
+			_iErrorState:= _iState;
+			_udiError:= 0;
+			_iState:= 900;
+		END_IF
+		
+		
+	120: //Move on track
+		IF _bEntry THEN
+			_stConstraint.V:= lrVelocity;
+			IF uiTargetTrackNo>0 THEN
+				//Track specified
+				_stMoveOnTrackOptions.gap:= 160;
+				_stMoveOnTrackOptions.direction:= Tc3_Mc3PlanarMotion.MC_DIRECTION.mcDirectionNegative;
+				_stMoveOnTrackOptions.additionalTurns:= 0;
+				_stMoveOnTrackOptions.moduloTolerance:= 0;
+				GvlXplanar.afbMovers[uiMoverNo].MoveOnTrack(
+					commandFeedback:= moverFeedback, 
+					targetTrack:= GvlXplanar.afbTracks[uiTargetTrackNo], 
+					targetPositionOnTrack:= lrTargetPosition, 
+					constraint:= _stConstraint, options:= _stMoveOnTrackOptions);
+			ELSE
+				GvlXplanar.afbMovers[uiMoverNo].MoveOnTrack(
+					commandFeedback:= moverFeedback, 
+					targetTrack:= 0, 
+					targetPositionOnTrack:= lrTargetPosition, 
+					constraint:= _stConstraint, 
+					options:= _stMoveOnTrackOptions);
+			END_IF
+			
+		END_IF
+		
+		IF moverFeedback.Done THEN
+			_iState:= 300;
+		ELSIF moverFeedback.Error THEN
+			_iErrorState:= _iState;
+			_udiError:= moverFeedback.ErrorId;
+			_iState:= 900;
+		ELSIF _fbExecuteEdge.Q THEN
+			//New destination
+			stCtrl.Aborted:= TRUE; //Need to update immediately
+			_iState:= 125;
+		END_IF
+		
+		
+	125: //Destination aborted
+		stCtrl.Aborted:= TRUE;
+		_iState:= 120;
+		
+		
+	300: //Done
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Done:= TRUE;
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Done:= FALSE;
+			
+			_iState:= 100;
+		END_IF
+		
+		
+	900: //Error
+		IF _bEntry THEN
+			stCtrl.Busy:= FALSE;
+			stCtrl.Error:= TRUE;
+			stCtrl.ErrorID:= _udiError;
+			udiErrorObject:= moverFeedback.objectInfo.Id;
+			stCtrl.sError:= FC_NcErrorMsg(Error:= _udiError);
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ' (');
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= F_GetOidText(udiOid:= udiErrorObject));
+			stCtrl.sError:= Tc2_Standard.CONCAT(STR1:= stCtrl.sError, STR2:= ')');
+		END_IF
+	
+		IF NOT stCtrl.Execute THEN
+			stCtrl.Error:= FALSE;
+			_iState:= 100;
+		END_IF
+		
+END_CASE
+
+moverFeedback.Update();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Update" Id="{44aed998-9a86-433b-ae3f-b9aa4ab466f7}">
+      <Declaration><![CDATA[//Must be called cyclic
+METHOD Update : BOOL
+VAR_INST
+	_udiErrorObjectEdge: UDINT; //Edge var
+END_VAR
+VAR
+	_uiX: UINT; //Loop var
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[//Calls
+Enable(stCtrl:= stEnable);
+Disable(stCtrl:= stDisable);
+M_Reset(stCtrl:= stReset);
+FreeMove(stCtrl:= stFreeMove, lrTargetPosition_X:= lrFreeMove_X, lrTargetPosition_Y:= lrFreeMove_Y, lrTargetPosition_C:= lrFreeMove_C, lrVelocity:= lrFreeMoveVelocity);
+JoinTrack(stCtrl:= stJoinTrack, uiTrackNo:= uiJoinTrackNo);
+MoveOnTrack(stCtrl:= stMoveOnTrack, uiTargetTrackNo:= uiMoveOnTrack, lrTargetPosition:= lrMoveOnTrackPosition, lrVelocity:= lrMoveOnTrackVelocity);
+LeaveTrack(stCtrl:= stLeaveTrack);
+Halt(stCtrl:= stHalt);
+M_MoveZ(stCtrl:= stMoveZ, lrTargetPosition_Z:= lrMovePosZ, lrVelocity:=lrMoveVeloZ);
+
+bEnabled:= GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.STD.State=MC_PLANAR_STATE.Enabled;
+bMoverError:= GvlXplanar.afbMovers[uiMoverNo].Error;
+
+//Update track no
+uiTrackNo:= 0;
+FOR _uiX:= 1 TO xplanarParam.cuiNoTracks DO
+	IF GvlXplanar.afbTracks[_uiX].MCTOPLC_STD.TrackOID=GvlXplanar.afbMovers[uiMoverNo].MCTOPLC.SETONTRACK.TrackOID THEN
+		uiTrackNo:= _uiX;
+		EXIT;
+	END_IF
+END_FOR
+IF uiTrackNo>0 THEN
+	bTrackError:= GvlXplanar.afbTracks[uiTrackNo].Error;
+ELSE
+	bTrackError:= FALSE;
+END_IF
+
+//Update error object text
+IF udiErrorObject<>_udiErrorObjectEdge THEN
+	_udiErrorObjectEdge:= udiErrorObject;
+	sErrorObject:= F_GetOidText(udiErrorObject);
+END_IF]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

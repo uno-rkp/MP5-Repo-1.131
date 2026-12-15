@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_RequestFeedback" Id="{fd3f9709-42da-4bae-912e-a58d062c2bc7}">
+    <Declaration><![CDATA[TYPE ST_RequestFeedback :
+STRUCT
+	busy: BOOL;
+	active: BOOL;
+	done: BOOL;
+	error: BOOL;
+	errorId: UDINT;
+	errorText: STRING;
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

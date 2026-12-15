@@ -1,0 +1,77 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <Itf Name="ITF_Response" Id="{c5fa3cb1-0d37-4fca-bc8d-caac2b230dd2}">
+    <Declaration><![CDATA[INTERFACE ITF_Response
+]]></Declaration>
+    <Property Name="Active" Id="{9686579f-7a45-46fb-ad0f-0419e44226a4}">
+      <Declaration><![CDATA[PROPERTY Active : Bool]]></Declaration>
+      <Get Name="Get" Id="{5e876bd6-9f85-4dbb-9c11-bb845cad3c6e}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{994ce805-a99e-483e-bf49-46efa5a20db8}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Set>
+    </Property>
+    <Property Name="Busy" Id="{8bd6d026-b3b9-4b3f-85af-8fd1700557fe}">
+      <Declaration><![CDATA[PROPERTY Busy : bool]]></Declaration>
+      <Get Name="Get" Id="{dd2e8382-be8d-4beb-8a9b-e3cd56940a06}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{6ef5c02c-ccb1-4f24-983a-515e3af759ab}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Set>
+    </Property>
+    <Property Name="Done" Id="{7b6c9711-6f5e-4583-9652-e6ec80624dc0}">
+      <Declaration><![CDATA[PROPERTY Done : bool]]></Declaration>
+      <Get Name="Get" Id="{4761a047-8021-4b80-bdaf-74cfa9da123f}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{687c803b-2b5f-46dc-bb19-54e409327b4b}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Set>
+    </Property>
+    <Property Name="Error" Id="{1b0efcce-a8c7-42fb-b8f8-087ead9b8aa3}">
+      <Declaration><![CDATA[PROPERTY Error : bool]]></Declaration>
+      <Get Name="Get" Id="{1094aa4f-1b6d-40ee-82a0-7b563678a2b3}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{f69b03f6-7527-45a7-989f-085338113749}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Set>
+    </Property>
+    <Property Name="ErrorId" Id="{2433696a-cac0-4ec0-932d-3b24bc30bc90}">
+      <Declaration><![CDATA[PROPERTY ErrorId : udint]]></Declaration>
+      <Get Name="Get" Id="{f8e5e0cf-c0ec-4ed1-8489-8ff056956ad4}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{b04f8dd5-ba7a-437c-8c64-e12ae6ab2768}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Set>
+    </Property>
+    <Property Name="ErrorText" Id="{df30aca6-0b77-4cd6-af3d-af36e37e3956}">
+      <Declaration><![CDATA[PROPERTY ErrorText : string]]></Declaration>
+      <Get Name="Get" Id="{f31d4e7a-6ea9-4b52-96d8-87dda17940f4}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+      <Set Name="Set" Id="{bbd7d51a-2a05-4d3c-a00a-a25d01c9ea7b}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Set>
+    </Property>
+    <Method Name="InitAll" Id="{620d34bb-47e4-4326-bb10-7c0bc944fc8b}">
+      <Declaration><![CDATA[METHOD InitAll
+VAR_INPUT
+END_VAR
+]]></Declaration>
+    </Method>
+  </Itf>
+</TcPlcObject>

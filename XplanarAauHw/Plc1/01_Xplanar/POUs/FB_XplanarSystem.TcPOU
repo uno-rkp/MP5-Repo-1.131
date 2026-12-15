@@ -1,0 +1,1208 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_XplanarSystem" Id="{f0f2db5d-d49a-453e-ab4b-93bc89eeb626}" SpecialFunc="None">
+    <Declaration><![CDATA[//***************************** Beckhoff TwinCAT Examples **********************************
+//                                                                                        	
+//************************************* WARNING ********************************************
+// This program is only an example. If it is used as a control program in any real        	
+// application, Beckhoff is not responsible for any malfunction, loss or damage           	
+// which could arise by using this program!                                               	
+//
+
+
+///Basic functions to get movers flying
+{attribute 'no_assign'}
+FUNCTION_BLOCK FB_XplanarSystem
+VAR
+	udiDetectedMover	: UDINT; //No of detected movers
+	udiDetectedTile	: UDINT; //No of detected tiles
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Method Name="Aborting" Id="{a06658b9-64ac-4100-b8fa-7970cc37ecc9}">
+      <Declaration><![CDATA[///Abort and reset all
+//Never goto error step, always finih all steps
+
+METHOD Aborting : ITF_Response
+VAR_INPUT
+	Init: BOOL:= FALSE; //Init sequense
+END_VAR
+VAR_INST
+	seq: ST_SeqData; //Sequence data
+	response: FB_Response; //Metode response
+	
+ 	busy: BOOL; //Sum flag
+	done: BOOL; //Sum flag
+	error: BOOL; //Sum flag
+	errorItem: UINT; //Error item eg. Mover or Track no
+	disabled: BOOL; //Sum flag (All disabled)
+	removed: BOOL; //Sum flag (All removed from group)
+	
+	constraint: DynamicConstraint_PathXY; //Mover dynamics
+	moverFeedbacks: ARRAY[1..xplanarParam.cuiNoMovers] OF Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedbacks
+	trackFeedbacks: ARRAY[1..xplanarParam.cuiNoTracks] OF Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar tracks feedback
+	targetPosition: PositionXYC; //Target position
+	optionsLeaveTrack: ST_LeaveTrackOptions; //Leave track options
+	
+	timeout: Tc2_Standard.TON; //Timeout timer
+END_VAR
+VAR
+	i: UINT; //Loop var
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF Init THEN
+	seq.step:= 0;
+END_IF
+
+seq.entry:= seq.step<>seq.stepPrev;
+seq.stepPrev:= seq.step;
+
+CASE seq.step OF
+	0: //Init
+		IF seq.entry THEN
+			seq.stepText:= 'Init';
+			
+			errorItem:= 0;
+			seq.errorStep:= -1;
+			seq.errorId:= 0;
+			seq.errorText:= '';
+			response.InitAll();
+			response.Busy:= TRUE;
+		END_IF
+		
+		seq.step:= 110;
+	
+		
+	////////////////////////////////////////////////////////////////////	
+	// Stop PlanarMover
+	// --> check Error Mover / reset ErrorMover
+	// --> Stop PlanarMover 
+	// --> Leave PlanarMover from PlanarTrack
+	
+	110: //Check mover error
+		IF seq.entry THEN
+			seq.stepText:= 'Check mover error';
+		END_IF
+		error := FALSE;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State = MC_PLANAR_STATE.Error THEN
+				error := TRUE; 
+				EXIT;
+			END_IF	
+		END_FOR		
+		
+		IF error THEN
+			seq.step:= 120;
+		ELSE
+			seq.step:= 130;
+		END_IF;
+		
+		
+	120: //Reset movers to reset setpoints
+		IF seq.entry THEN
+			seq.stepText:= 'Reset movers to reset setpoints';
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State = MC_PLANAR_STATE.Error THEN
+					GvlXplanar.afbMovers[i].Reset(commandFeedback:= moverFeedbacks[i]);
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT moverFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 130;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 130;
+			END_IF
+		END_IF
+		
+		
+	130: //Stop movers
+		IF seq.entry THEN
+			seq.stepText:= 'Stop movers';
+			constraint.SetValuesVADJ(300, 5000, 5000, 50000);
+			
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State <> MC_PLANAR_STATE.Disabled THEN
+					GvlXplanar.afbMovers[i].Halt(commandFeedback:= moverFeedbacks[i], constraint:= constraint);
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT moverFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 140;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 140;
+			END_IF
+		END_IF
+		
+		
+	140: //Leave track
+		IF seq.entry THEN
+			seq.stepText:= 'Leave track';
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.CommandMode = MC_PLANAR_MOVER_COMMAND_MODE.OnTrack THEN
+					targetPosition.SetValuesXYC(x := GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.x,	y := GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.y, c := GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.c);
+					optionsLeaveTrack.useOrientation := TRUE;
+					GvlXplanar.afbMovers[i].LeaveTrack(commandFeedback:= moverFeedbacks[i], targetPosition:= targetPosition, constraint:= constraint, options:= optionsLeaveTrack);
+				END_IF
+			END_FOR
+		END_IF
+	
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT moverFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 150;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 150;
+			END_IF
+		END_IF
+		
+		
+		
+	////////////////////////////////////////////////////////////////////	
+	// Planar Group / Planar Mover
+	// --> disable PlanarGroup	
+	// --> reset Planar Mover (SetPoint 0)
+	// --> disable Planar Mover
+		
+	150://Disable Group
+		IF seq.entry THEN
+			seq.stepText:= 'Disable Group';
+		END_IF
+		IF GvlXplanar.fbGroup.MCTOPLC_STD.State = MC_PLANAR_STATE.Error THEN
+			seq.step:= 160;
+		ELSIF GvlXplanar.fbGroup.MCTOPLC_STD.State <> MC_PLANAR_STATE.Disabled THEN
+			seq.step:= 170;
+		ELSIF GvlXplanar.fbGroup.MCTOPLC_STD.State = MC_PLANAR_STATE.Disabled THEN
+			seq.step:= 180;
+		END_IF
+		
+		
+	160: //Reset group
+		IF seq.entry THEN
+			seq.stepText:= 'Reset group';
+			GvlXplanar.fbGroup.Reset(commandFeedback := fbGroupFeedback);
+		END_IF
+		
+		IF NOT fbGroupFeedback.Busy THEN
+			IF fbGroupFeedback.Done THEN
+				seq.step:= 150;
+			ELSIF GvlXplanar.fbGroupFeedback.Error THEN
+				seq.errorStep:= seq.step;
+				seq.errorId:= GvlXplanar.fbGroupFeedback.ErrorId;
+				seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+				seq.step:= 150;
+			END_IF
+		END_IF
+		
+		
+	170://Disable group
+		IF seq.entry THEN
+			seq.stepText:= 'Disable group';
+			GvlXplanar.fbGroup.Disable(commandFeedback := fbGroupFeedback);
+		END_IF
+		
+		IF NOT fbGroupFeedback.Busy THEN
+			IF fbGroupFeedback.Done THEN
+				seq.step:= 150;
+			ELSIF fbGroupFeedback.Error THEN
+				seq.errorStep:= seq.step;
+				seq.errorId:= GvlXplanar.fbGroupFeedback.ErrorId;
+				seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+				seq.step:= 150;
+			END_IF	
+		END_IF
+		
+		
+	180: //Reset movers
+		IF seq.entry THEN
+			seq.stepText:= 'Reset movers';
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State = MC_PLANAR_STATE.Error THEN
+					GvlXplanar.afbMovers[i].Reset(commandFeedback:= moverFeedbacks[i]);
+					GvlXplanar.afbMovers[i].Update();
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT moverFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 190;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 190;
+			END_IF
+		END_IF
+		
+	
+	190: //Disable movers
+		IF seq.entry THEN
+			seq.stepText:= 'Disable movers';
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State <> MC_PLANAR_STATE.Disabled THEN
+					GvlXplanar.afbMovers[i].Disable(commandFeedback:= moverFeedbacks[i]);
+					GvlXplanar.afbMovers[i].Update();
+					timeout(in:= FALSE);
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		busy:= FALSE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+			IF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			END_IF
+		END_FOR
+		
+		timeout(in:= TRUE, pt:= T#5S);
+
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 200;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 200;
+			END_IF
+		ELSIF timeout.q THEN
+			seq.errorStep:= seq.step;
+			seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': Enable busy for too long');
+			seq.step:= 900;
+		END_IF
+	
+	
+	////////////////////////////////////////////////////////////////////	
+	// PlanarTracks 
+	// --> remove Track from Group
+	// --> disable Track
+	// --> check Track State
+	
+	
+	200: //Remove Tracks from Group
+		IF seq.entry THEN
+			seq.stepText:= 'Remove Tracks from Group';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF GvlXplanar.afbTracks[i].MCTOPLC_STD.GroupOID <> 0 THEN
+					GvlXplanar.afbTracks[i].RemoveFromGroup(commandFeedback:= trackFeedbacks[i]);
+				END_IF
+				GvlXplanar.afbTracks[i].Update();
+				trackFeedbacks[i].Update();
+			END_FOR
+		END_IF
+	
+		busy:= FALSE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		removed:= TRUE;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+			IF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			END_IF
+			IF GvlXplanar.afbTracks[i].MCTOPLC_STD.GroupOID <> 0 THEN
+				removed:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error OR removed THEN
+				seq.step:= 210;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 210;
+			END_IF
+		END_IF
+		
+
+	210: //Disable tracks
+		IF seq.entry THEN
+			seq.stepText:= 'Disable tracks';
+			error:= FALSE;
+			disabled:= TRUE;
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				//Check Error
+				IF GvlXplanar.afbTracks[i].MCTOPLC_STD.State = MC_PLANAR_STATE.Error THEN
+					error:= TRUE;
+					EXIT;
+				ELSIF GvlXplanar.afbTracks[i].MCTOPLC_STD.State <> MC_PLANAR_STATE.Disabled THEN
+					disabled:= FALSE;
+					EXIT;
+				END_IF
+			END_FOR
+		END_IF
+		
+		IF error THEN
+			seq.step:= 220;
+		ELSIF NOT disabled THEN
+			seq.step:= 230;
+		ELSE
+			seq.step:= 300;
+		END_IF
+		
+		
+	220://Reset tracks
+		IF seq.entry THEN
+			seq.stepText:= 'Reset tracks';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF GvlXplanar.afbTracks[i].MCTOPLC_STD.State = MC_PLANAR_STATE.Error THEN
+					GvlXplanar.afbTracks[i].Reset(commandFeedback := trackFeedbacks[i]);
+					GvlXplanar.afbTracks[i].Update();
+				END_IF
+			END_FOR
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT trackFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+		END_FOR
+		
+		IF error THEN 
+			seq.errorStep:= seq.step;
+			seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+			seq.step:= 900;
+		ELSIF done OR NOT busy THEN
+			seq.step:= 210;
+		END_IF
+		
+		
+	230://Disable tracks
+		IF seq.entry THEN
+			seq.stepText:= 'Disable tracks';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF GvlXplanar.afbTracks[i].MCTOPLC_STD.State <> MC_PLANAR_STATE.Disabled THEN
+					GvlXplanar.afbTracks[i].Disable(commandFeedback := trackFeedbacks[i]);
+					GvlXplanar.afbTracks[i].Update();
+				END_IF
+			END_FOR
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT trackFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+		END_FOR
+		
+		IF error THEN 
+			seq.errorStep:= seq.step;
+			seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+			seq.step:= 900;
+		ELSIF done OR NOT busy  THEN
+			seq.step:= 210;
+		END_IF
+
+		
+	300: //Done
+		IF seq.entry THEN
+			seq.stepText:= 'Done';
+			response.Busy:= FALSE;
+			response.Done:= TRUE;
+		END_IF
+		
+		//Init to leave step
+		
+		
+	900: //Error
+		IF seq.entry THEN
+			seq.stepText:= 'Error';
+			response.Busy:= FALSE;
+			response.Error:= TRUE;
+			response.ErrorId:= seq.errorId;
+			response.ErrorText:= seq.errorText;
+		END_IF
+		
+		//Init to leave step
+END_CASE
+
+//Calls
+FOR i:= 1 TO xplanarParam.cuiNoMovers DO
+	moverFeedbacks[i].Update();
+END_FOR	
+FOR i:= 1 TO xplanarParam.cuiNoTracks DO
+	trackFeedbacks[i].Update();
+END_FOR	
+
+Aborting:= response;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Starting" Id="{977ce871-123f-4654-b460-26eaeeaa4dfe}">
+      <Declaration><![CDATA[///Build and Enable Xplanar system
+METHOD Starting : ITF_Response
+VAR_INPUT
+	Init: BOOL:= FALSE; //Init sequense
+END_VAR
+VAR_INST
+	seq: ST_SeqData; //Sequence data
+	response: FB_Response; //Metode response
+	
+	moverFeedbacks: ARRAY[1..xplanarParam.cuiNoMovers] OF Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Mover feedbacks
+	trackFeedbacks: ARRAY[1..xplanarParam.cuiNoTracks] OF Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar tracks feedback
+	environmentFeedback: Tc3_Mc3PlanarMotion.MC_PlanarFeedback; //Xplanar Environment
+	
+	busy: BOOL; //Sum flag
+	done: BOOL; //Sum flag
+	error: BOOL; //Sum flag
+	errorItem: UINT; //Error item eg. Mover or Track no
+	
+	tileCount: UDINT; //No of Tiles
+	moverCount: UDINT; //No of configured movers
+	operationMode: XPlanarOperationMode; //Xplanar mode (Normal or Simulation)
+	powerOK: BOOL; //Sum flag
+	powerFail: UINT; //No of unpowered tiles
+	moverCounts: UDINT; //No of actual movers
+	moverDetectionInfos: Tc3_XPlanarUtility.ST_TcIoMoverDetectionInfos; //Mover detection info
+	moversPosX: ARRAY[1..xplanarParam.cuiNoMovers] OF LREAL; //Mover pos edge
+	allMoversAlive: BOOL; //Mover is alive
+	posOk: BOOL; //Mover position inside limit
+	moverPosX: DINT; //Mover position * 100 as integer(X)
+	moverPosY: DINT; //Mover position * 100 as integer (Y)
+	moverCModulo: LREAL; //Mover C position modulo
+	
+	fbTimeout: Tc2_Standard.TON; //Timeout timer
+END_VAR
+VAR
+	i: UINT; //Loop var
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF Init THEN
+	seq.step:= 0;
+END_IF
+
+
+seq.entry:= seq.step<>seq.stepPrev;
+seq.stepPrev:= seq.step;
+
+CASE seq.step OF
+	0: //Init
+		IF seq.entry THEN
+			seq.stepText:= 'Init';
+			errorItem:= 0;
+			seq.errorStep:= -1;
+			seq.errorId:= 0;
+			seq.errorText:= '';
+			
+			response.InitAll();
+			response.Busy:= TRUE;
+		END_IF
+		
+		IF GvlXplanar.fbEnvironment.MCTOPLC_STD.BoundaryElementCount>1 THEN
+			//Boundary created
+			seq.step:= 20;
+		ELSE
+			seq.step:= 10;
+		END_IF
+		
+		
+	////////////////////////////////////////////////////////////////////
+	// Setup Environment
+	//--> Create Boundary
+	//--> Add Environment to Group
+	
+	10: //Create Boundary
+		IF seq.entry THEN
+			seq.stepText:= 'Create Boundary';
+			GvlXplanar.fbEnvironment.CreateBoundary(commandFeedback := environmentFeedback);
+		END_IF
+
+		IF environmentFeedback.Done THEN
+			seq.step:= 20;
+		ELSIF environmentFeedback.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= environmentFeedback.ErrorId;
+			seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+			seq.step:= 900;
+		END_IF
+		
+
+	20: //Add to PlanarGroup
+		IF GvlXplanar.fbEnvironment.MCTOPLC_STD.GroupOID <> 0 THEN
+			seq.step:= 100;
+		ELSE
+			IF seq.entry THEN
+				seq.stepText:= 'Add to PlanarGroup';
+				GvlXplanar.fbEnvironment.AddToGroup(commandFeedback := environmentFeedback, group:= GvlXplanar.fbGroup);
+			END_IF
+			
+			IF environmentFeedback.Done THEN
+				seq.step:= 100;
+			ELSIF environmentFeedback.Error THEN
+				seq.errorStep:= seq.step;
+				seq.errorId:= environmentFeedback.ErrorId;
+				seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+				seq.step:= 900;
+			END_IF
+		END_IF	
+	
+	
+	////////////////////////////////////////////////////////////////////
+	// Reset
+	//--> Reset movers
+	//--> Reset Tracks
+	//--> Reset Group
+	
+	100: //Reset movers
+		IF seq.entry THEN
+			seq.stepText:= 'Reset movers';
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State = MC_PLANAR_STATE.Error THEN
+					GvlXplanar.afbMovers[i].Reset(commandFeedback:= moverFeedbacks[i]);
+					GvlXplanar.afbMovers[i].Update();
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoMovers DO
+			IF moverFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF moverFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= moverFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT moverFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 120;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 900;
+			END_IF
+		END_IF
+		
+		
+	120: //Reset Tracks
+		IF seq.entry THEN
+			seq.stepText:= 'Reset tracks';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF GvlXplanar.afbTracks[i].Error THEN
+					GvlXplanar.afbTracks[i].Reset(commandFeedback:= trackFeedbacks[i]);
+					GvlXplanar.afbTracks[i].Update();
+				END_IF	
+			END_FOR	
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			ELSIF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT trackFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 130;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 900;
+			END_IF
+		END_IF
+
+
+		
+	130: //Reset Group
+		IF seq.entry THEN
+			seq.stepText:= 'Reset group';
+			IF 	GvlXplanar.fbGroup.MCTOPLC_STD.State = MC_PLANAR_STATE.Error THEN
+				GvlXplanar.fbGroup.Reset(commandFeedback:= GvlXplanar.fbGroupFeedback);
+				GvlXplanar.fbGroup.Update();
+				GvlXplanar.fbGroupFeedback.Update();
+			ELSE
+				seq.step:= 140;
+			END_IF
+		ELSIF GvlXplanar.fbGroupFeedback.Error THEN
+			seq.errorStep:= seq.step;
+			seq.errorId:= GvlXplanar.fbGroupFeedback.ErrorId;
+			seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+			seq.step:= 900;			
+		ELSIF GvlXplanar.fbGroupFeedback.Done OR NOT GvlXplanar.fbGroupFeedback.Busy THEN
+			seq.step:= 140;
+		END_IF
+	
+	
+	////////////////////////////////////////////////////////////////////
+	// Enable group
+		
+	140: //Check State of Group / enable Group
+		IF GvlXplanar.fbGroup.MCTOPLC_STD.State = MC_PLANAR_STATE.Enabled THEN
+			seq.step:= 170;
+		ELSE
+			IF seq.entry THEN
+				seq.stepText:= 'Check State of Group / enable Group';
+				GvlXplanar.fbGroup.Enable(commandFeedback:= GvlXplanar.fbGroupFeedback);
+			END_IF
+			
+			IF GvlXplanar.fbGroupFeedback.Done AND GvlXplanar.fbGroup.MCTOPLC_STD.State = MC_PLANAR_STATE.Enabled THEN
+				seq.step:= 170;
+			ELSIF GvlXplanar.fbGroupFeedback.Error THEN
+				seq.errorStep:= seq.step;
+				seq.errorId:= GvlXplanar.fbGroupFeedback.ErrorId;
+				seq.errorText:= FC_NcErrorMsg(Error:= seq.errorId);
+				seq.step:= 900;				
+			END_IF
+		END_IF	
+	
+		
+	////////////////////////////////////////////////////////////////////	
+	// Setup Track
+	// --> Enable Track
+	// --> Add to PlanarGroup	
+	
+	170: //Enable tracks
+		IF seq.entry THEN
+			seq.stepText:= 'Enable tracks';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF (GvlXplanar.afbTracks[i].GetLength()>0) AND (GvlXplanar.afbTracks[i].MCTOPLC_STD.State <> MC_PLANAR_STATE.Enabled) THEN
+					//Track defined -> ok to enable
+					GvlXplanar.afbTracks[i].Enable(commandFeedback := trackFeedbacks[i]);
+					GvlXplanar.afbTracks[i].Update();
+				END_IF
+			END_FOR
+		END_IF
+		
+		busy:= FALSE;
+		done:= TRUE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			ELSIF NOT trackFeedbacks[i].Done THEN
+				done:= FALSE;
+			END_IF
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF error THEN 
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 900;
+			ELSE
+				seq.step:= 180;
+			END_IF
+		END_IF
+
+		
+	180: //Add tracks to PlanarGroup
+		IF seq.entry THEN
+			seq.stepText:= 'Add tracks to PlanarGroup';
+			FOR i := 1 TO xplanarParam.cuiNoTracks DO
+				IF (GvlXplanar.afbTracks[i].GetLength()>0) AND (GvlXplanar.afbTracks[i].MCTOPLC_STD.GroupOID = 0) THEN
+					GvlXplanar.afbTracks[i].AddToGroup(commandFeedback:= trackFeedbacks[i], group:= GvlXplanar.fbGroup);
+					GvlXplanar.afbTracks[i].Update();
+				END_IF
+			END_FOR
+		END_IF
+	
+		busy:= FALSE;
+		error:= FALSE;
+		seq.errorId:= 0;
+		errorItem:= 0;
+		FOR i := 1 TO xplanarParam.cuiNoTracks DO
+			IF trackFeedbacks[i].Busy THEN
+				busy:= TRUE;
+			END_IF
+			IF trackFeedbacks[i].Error THEN
+				error:= TRUE;
+				seq.errorId:= trackFeedbacks[i].ErrorId;
+				errorItem:= i;
+			END_IF
+		END_FOR
+		
+		IF NOT busy THEN
+			IF NOT error THEN
+				seq.step:= 190;
+			ELSE
+				seq.errorStep:= seq.step;
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Track ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+				seq.step:= 900;	
+			END_IF
+		END_IF
+		
+		
+		
+	////////////////////////////////////////////////////////////////////
+	// Check power
+	
+	190: //Check simulation mode
+		IF seq.entry THEN
+			seq.stepText:= 'Check simulation mode';
+		END_IF
+	    operationMode:= GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).GetOperationMode();
+		IF operationMode = TcIoXPlanar.XPlanarOperationMode.Normal THEN
+			seq.step:= 200;
+		ELSE
+			seq.step:= 250;
+		END_IF
+	
+		
+		
+	200: //Check power ok
+		IF seq.entry THEN
+			seq.stepText:= 'Check power ok';
+		END_IF
+		
+		tileCount := GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).GetTileCount();
+		
+		powerOK := TRUE;
+		powerFail:= 0;
+		FOR i:=1 TO UDINT_TO_UINT(tileCount) DO
+			IF NOT GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).TcIoTile(nPart:= 1, nNum:= i).GetDcLinkAvailable() THEN
+				powerOK:= FALSE;
+				powerFail:= powerFail+ 1;
+				errorItem:= i;
+			END_IF
+		END_FOR
+		
+		IF powerOK THEN
+			seq.step:= 210;
+		ELSE
+			seq.errorStep:= seq.step;
+			IF powerFail<tileCount THEN
+				//Not power fail on all tiles
+				seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Tile ', STR2:= TO_STRING(errorItem));
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+				seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= 'Power missing');
+			ELSE
+				seq.errorText:= 'Tiles power missing';
+			END_IF
+			seq.step:= 900;
+		END_IF
+		
+		
+	////////////////////////////////////////////////////////////////////
+	// Setup Movers
+	// --> Check if mover has been removed
+	// --> Check position (angle)
+	// --> Enable movers
+	// --> Add movers to group
+		
+		
+	210: //Checking if a mover was removed from the surface (check if position is updated)
+		IF seq.entry THEN
+			seq.stepText:= 'Checking if a mover was removed from the surface';
+			moverCount := GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).GetMoverCount();
+			FOR i:=1 TO UDINT_TO_UINT(moverCount) DO
+				moversPosX[i]:= GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.x;
+			END_FOR
+		END_IF
+		
+		seq.step:= 220;
+		
+		
+	220: //Mover position change -> mover is alive
+		IF seq.entry THEN
+			seq.stepText:= 'Mover position change -> mover is alive';
+		END_IF
+		
+		allMoversAlive:= TRUE;
+		FOR i:=1 TO UDINT_TO_UINT(moverCount) DO
+			IF GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.x=0 OR GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.x=moversPosX[i] THEN
+				allMoversAlive:= FALSE;
+			END_IF
+		END_FOR
+	
+		IF NOT allMoversAlive THEN
+			//Mover lost
+			seq.step:= 230;
+		ELSE
+			//All movers are valid
+			seq.step:= 250;
+		END_IF
+		
+		
+	230: //Mover redetection
+		IF seq.entry THEN
+			seq.stepText:= 'Mover redetection';
+			GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).SetStartMoverRedetection();
+			fbTimeout(IN:= FALSE);
+			fbTimeout(IN:= TRUE, PT:=T#2S);
+		END_IF
+		
+		{warning 'At redetection with no mover id -> posible mover swap'}
+		moverDetectionInfos := GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).GetMoverDetectionInfos();
+		
+		IF moverDetectionInfos.TotalDetected = moverDetectionInfos.TotalExpected THEN
+			seq.step:= 250;
+		ELSIF fbTimeout.Q THEN
+			seq.errorStep:= seq.step;
+			seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Movers detected= ', STR2:= TO_STRING(moverDetectionInfos.TotalDetected));
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ', configured= ');
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= TO_STRING(moverDetectionInfos.TotalExpected));
+			seq.step:= 900;
+		END_IF
+		
+		
+		
+	250: //Check mover position (angle)
+		IF seq.entry THEN
+			seq.stepText:= 'Check mover position (angle)';
+		END_IF
+		
+		moverCount := GvlXplanar.fbXplanarIoEnviroment.TcIoXpu(1).GetMoverCount();
+	
+		posOk:= TRUE;
+		FOR i:=1 TO UDINT_TO_UINT(moverCount) DO
+			moverCModulo:= ABS(LREAL_TO_DINT(GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.C)) MOD 90;
+			IF moverCModulo>=15 AND moverCModulo<=75 THEN
+				//Angle > 15 deg from cardinal -> must be at an APS4322 tile rotation center (120,120) or (120,360)
+				IF (ABS(GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.x - 120.0) > 5.0)
+				   OR ((ABS(GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.y - 120.0) > 5.0)
+				       AND (ABS(GvlXplanar.afbMovers[i].MCTOPLC.ACT.ActPos.y - 360.0) > 5.0)) THEN
+					posOk:= FALSE;
+					errorItem:= i;
+					EXIT;
+				END_IF
+			END_IF
+		END_FOR	
+		
+		IF posOk THEN
+			seq.step:= 260;
+		ELSE
+			seq.errorStep:= seq.step;
+			seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+			seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': Angle > 15 deg off tile center (120,120)/(120,360)');
+			seq.step:= 900;
+		END_IF
+		
+
+	260: // Enable movers
+    IF seq.entry THEN
+        seq.stepText := 'Enable movers';
+        fbTimeout(IN := FALSE);
+
+        FOR i := 1 TO xplanarParam.cuiNoMovers DO
+            IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State <> MC_PLANAR_STATE.Enabled THEN
+                GvlXplanar.afbMovers[i].Enable(commandFeedback := moverFeedbacks[i]);
+                GvlXplanar.afbMovers[i].Update();
+            END_IF
+        END_FOR
+    END_IF
+
+    fbTimeout(IN := TRUE, PT := T#5S);
+
+    done := TRUE;
+    FOR i := 1 TO xplanarParam.cuiNoMovers DO
+        IF GvlXplanar.afbMovers[i].MCTOPLC.STD.State <> MC_PLANAR_STATE.Enabled THEN
+            done := FALSE;
+
+            IF moverFeedbacks[i].Error THEN
+                seq.errorStep := seq.step;
+                seq.errorId := moverFeedbacks[i].ErrorId;
+                seq.errorText := FC_NcErrorMsg(Error := seq.errorId);
+                seq.step := 900;
+                EXIT;
+            END_IF
+        END_IF
+    END_FOR
+
+    IF done THEN
+        seq.step := 270;
+    ELSIF (seq.step = 260) AND fbTimeout.Q THEN
+        seq.errorStep := seq.step;
+        seq.errorId := 0;
+        seq.errorText := 'Timed out waiting for movers to enable';
+        seq.step := 900;
+    END_IF
+
+
+	270: //Add Mover to PlanarGroup
+		IF GvlXplanar.afbMovers[1].MCTOPLC.STD.GroupOID <> 0 THEN
+			seq.step:= 300;
+		ELSE
+			IF seq.entry THEN
+				seq.stepText:= 'Add Mover to PlanarGroup';
+				FOR i := 1 TO xplanarParam.cuiNoMovers DO
+					IF GvlXplanar.afbMovers[i].MCTOPLC.STD.GroupOID = 0 THEN
+						GvlXplanar.afbMovers[i].AddToGroup(commandFeedback:= MoverFeedbacks[i], group:= GvlXplanar.fbGroup);
+						GvlXplanar.afbMovers[i].Update();
+					END_IF
+				END_FOR	
+			END_IF
+			
+			busy:= FALSE;
+			error:= FALSE;
+			seq.errorId:= 0;
+			errorItem:= 0;
+			FOR i := 1 TO xplanarParam.cuiNoMovers DO
+				IF MoverFeedbacks[i].Busy THEN
+					busy:= TRUE;
+				END_IF
+				IF MoverFeedbacks[i].Error THEN
+					error:= TRUE;
+					seq.errorId:= MoverFeedbacks[i].ErrorId;
+					errorItem:= i;
+				END_IF
+			END_FOR
+			
+			IF NOT busy THEN
+				IF NOT error THEN
+					seq.step:= 300;
+				ELSE
+					seq.errorStep:= seq.step;
+					seq.errorText:= Tc2_Standard.CONCAT(STR1:= 'Mover ', STR2:= TO_STRING(errorItem));
+					seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= ': ');
+					seq.errorText:= Tc2_Standard.CONCAT(seq.errorText, STR2:= FC_NcErrorMsg(Error:= seq.errorId));
+					seq.step:= 900;
+				END_IF
+			END_IF
+		END_IF
+	
+
+	300: //Done
+		IF seq.entry THEN
+			seq.stepText:= 'Done';
+			response.Done:= TRUE;
+		END_IF
+	
+		//Init to leave step
+		
+		
+	900: //Error
+		IF seq.entry THEN
+			seq.stepText:= 'Error';
+			response.Error:= TRUE;
+			response.ErrorId:= seq.errorId;
+			response.ErrorText:= seq.errorText;
+		END_IF
+		
+		//Init to leave step
+	END_CASE
+
+//Calls
+environmentFeedback.Update();
+FOR i:= 1 TO xplanarParam.cuiNoMovers DO
+	moverFeedbacks[i].Update();
+END_FOR	
+FOR i:= 1 TO xplanarParam.cuiNoTracks DO
+	trackFeedbacks[i].Update();
+END_FOR	
+
+Starting:= response;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Update" Id="{06276d4d-87f6-47f3-b43c-17f28c603c87}">
+      <Declaration><![CDATA[///Must be called cyclic and retur true when call of other call of other Xplanar FB's are allowed
+METHOD Update : BOOL
+VAR_INST
+	_stSeq: ST_SeqData; //Sequence data
+	iAlive: INT; //Alive counter
+END_VAR
+
+VAR
+	_uiX: UINT; //Loop var
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[iAlive:= iAlive+ 1;
+
+_stSeq.entry:= _stSeq.step<>_stSeq.stepPrev;
+_stSeq.stepPrev:= _stSeq.step;
+
+CASE _stSeq.step OF
+	0: //Init
+		_stSeq.step:= 10;
+		
+		
+	10: //Init xpu	
+		IF GvlXplanar.fbXPlanarIoEnviroment.Init(TRUE) THEN
+			GvlXplanar.fbXPlanarIoEnviroment.Init(FALSE);
+			_stSeq.step:= 100;
+		END_IF
+		
+		
+	100: //Ready
+		//Call updates
+		GvlXplanar.fbGroup.Update();
+		GvlXplanar.fbGroupFeedback.Update();
+		GvlXplanar.fbEnvironment.Update();
+
+		FOR _uiX := 1 TO xplanarParam.cuiNoMovers DO
+			GvlXplanar.afbMovers[_uiX].Update();
+			IF GvlXplanar.afbMovers[_uiX].Error THEN
+				GvlXplanar.bReady:= FALSE;
+			END_IF
+		END_FOR	
+		FOR _uiX := 1 TO xplanarParam.cuiNoTracks DO
+			GvlXplanar.afbTracks[_uiX].Update();
+		END_FOR	
+		
+		// Get infos from xplanar
+		udiDetectedMover:= GvlXplanar.fbXPlanarIoEnviroment.TcIoXpu(1).GetMoverCount();
+		udiDetectedTile:= GvlXplanar.fbXPlanarIoEnviroment.TcIoXpu(1).GetTileCount();
+END_CASE
+
+Update:= _stSeq.step>=100;
+
+]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

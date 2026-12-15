@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_OidListEntry" Id="{f988cf9a-3f9c-43f0-a633-9ec89d648638}">
+    <Declaration><![CDATA[///Object list entry
+TYPE ST_OidListEntry :
+STRUCT
+	udiOid: UDINT; //Object id
+	sObject: STRING(10); //Object
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

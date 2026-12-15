@@ -1,0 +1,33 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="F_GetOidText" Id="{af018868-8ea0-419e-bea0-bb897f84e978}" SpecialFunc="None">
+    <Declaration><![CDATA[//***************************** Beckhoff TwinCAT Examples **********************************
+//                                                                                        	
+//************************************* WARNING ********************************************
+// This program is only an example. If it is used as a control program in any real        	
+// application, Beckhoff is not responsible for any malfunction, loss or damage           	
+// which could arise by using this program!                                               	
+//
+///Get Oid as text
+FUNCTION F_GetOidText : STRING
+VAR_INPUT
+	udiOid: UDINT; //Object id
+END_VAR
+VAR
+	_uiX: UINT; //Loop var
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF udiOid<>0 THEN
+	F_GetOidText:= '?';
+	FOR _uiX:= 1 TO GvlXplanar.stObjectList.uiObjects DO
+		IF udiOid=GvlXplanar.stObjectList.arrObjects[_uiX].udiOid THEN
+			F_GetOidText:= GvlXplanar.stObjectList.arrObjects[_uiX].sObject;
+			EXIT;
+		END_IF
+	END_FOR
+ELSE
+	F_GetOidText:= '';
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

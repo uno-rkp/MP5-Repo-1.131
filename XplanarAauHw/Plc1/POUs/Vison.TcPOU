@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="Vison" Id="{043e93f6-efa2-456a-a081-bc3cbb9de31c}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM Vison
+// VisionTask (3 ms): runs PressVision (camera + height) and HeadRotateVision (separate head ROI + motor deg FB).
+// Plain-variable interface (watch/call directly in Online mode or from MAIN):
+//   - Trigger photo:       GVL_Vision.bExecute := TRUE; (or Vison.bTriggerPhoto := TRUE; or GVL_HeadRotate.bTriggerPhoto := TRUE;)
+//   - Wait done:           GVL_Vision.bDone AND (NOT GVL_Vision.bBusy)
+//   - Check connected:     GVL_Vision.bLegoConnected      (and Vison.fCurrentDeviationPercent)
+//   - Check head aligned:  GVL_HeadRotate.bHeadAligned    (bHeadDetected, bFaceDetected)
+//   - Motor degrees:       GVL_HeadRotate.lrMotorRotateDeg (= lrPlannedHeadDeg * 3.077; 360 deg = 1 motor rev)
+//   - Re-inspect head ROI: GVL_HeadRotate.bExecute := TRUE; (re-runs HeadRotateVision on last captured photo)
+VAR
+	fbPressVision            : PressVision;
+	fbHeadRotateVision       : HeadRotateVision;
+	nClampedCycleMs          : UDINT := 250;
+	nPrevLoaded              : UDINT := 0;
+	bTriggerIn               : BOOL  := FALSE;
+	bNewFrame                : BOOL  := FALSE;
+	bHeadExecIn              : BOOL  := FALSE;
+
+	// Direct command inputs for PLC / HMI loop
+	bTriggerPhoto            : BOOL  := FALSE; // One-shot trigger (auto-cleared by Vison)
+	bClearLog                : BOOL  := FALSE; // One-shot log reset (auto-cleared by Vison)
+
+	// Direct status & latest trigger readbacks
+	bBusy                    : BOOL  := FALSE;
+	bDone                    : BOOL  := FALSE;
+	bError                   : BOOL  := FALSE;
+	bLegoDetected            : BOOL  := FALSE;
+	bLegoConnected           : BOOL  := FALSE;
+	nHeightPx                : DINT  := 0;
+	fCurrentDeviationPercent : LREAL := 0.0;
+
+	// Direct head alignment & motor-degrees readbacks
+	bHeadDetected            : BOOL  := FALSE;
+	bFaceDetected            : BOOL  := FALSE;
+	bHeadAligned             : BOOL  := FALSE;
+	lrPlannedHeadDeg         : LREAL := 0.0;
+	lrMotorRotateDeg         : LREAL := 0.0;
+	lrMotorRotations         : LREAL := 0.0;
+
+	// Trigger history log (index 1 = latest trigger)
+	nLogCount                : UDINT := 0;
+	aLogTriggerNo            : ARRAY[1..10] OF UDINT;
+	aLogHeightPx             : ARRAY[1..10] OF DINT;
+	aLogDeviationPct         : ARRAY[1..10] OF LREAL;
+	aLogConnected            : ARRAY[1..10] OF BOOL;
+	aLogTopY                 : ARRAY[1..10] OF DINT;
+	aLogBottomY              : ARRAY[1..10] OF DINT;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[GVL_Vision.nTaskAlive := GVL_Vision.nTaskAlive + 1;
+
+nClampedCycleMs := MIN(5000, MAX(50, GVL_Vision.nLiveCycleMs));
+bTriggerIn      := GVL_Vision.bExecute OR bTriggerPhoto OR GVL_HeadRotate.bTriggerPhoto;
+
+// 1. Run PressVision (camera capture + Lego height inspection)
+fbPressVision(
+	bExecute            := bTriggerIn,
+	bContinuous         := GVL_Vision.bContinuousMode,
+	bUseSoftwareTrigger := GVL_Vision.bUseSoftwareTrigger,
+	bResetCamera        := GVL_Vision.bResetCamera,
+	bClearLog           := bClearLog,
+	tLiveCycle          := UDINT_TO_TIME(nClampedCycleMs),
+	fThresholdOffset    := GVL_Vision.fThresholdOffset,
+	nTargetHeightPixels := GVL_Vision.nTargetHeightPixels,
+	fDeviationPercent   := GVL_Vision.fDeviationPercent,
+	fMinBlobArea        := GVL_Vision.fMinBlobArea
+);
+
+// Detect new captured frame for HeadRotateVision
+bNewFrame   := (fbPressVision.nLoaded <> nPrevLoaded);
+nPrevLoaded := fbPressVision.nLoaded;
+bHeadExecIn := GVL_HeadRotate.bExecute OR (GVL_HeadRotate.bEnableHeadInspect AND bNewFrame);
+
+// 2. Run separate HeadRotateVision FB on the clean captured frame
+fbHeadRotateVision(
+	bExecute          := bHeadExecIn,
+	bEnable           := GVL_HeadRotate.bEnableHeadInspect,
+	ipImageRgb        := fbPressVision.ipCleanRgb,
+	ipBinary          := fbPressVision.ipCleanBinary,
+	nHeadRoiX         := GVL_HeadRotate.nHeadRoiX,
+	nHeadRoiY         := GVL_HeadRotate.nHeadRoiY,
+	nHeadRoiW         := GVL_HeadRotate.nHeadRoiW,
+	nHeadRoiH         := GVL_HeadRotate.nHeadRoiH,
+	fMinBlobArea      := GVL_Vision.fMinBlobArea,
+	fHeadDiameterMm   := GVL_HeadRotate.lrHeadDiameterMm,
+	fHeadInsetXPct    := GVL_HeadRotate.fHeadInsetXPct,
+	fHeadInsetYPct    := GVL_HeadRotate.fHeadInsetYPct,
+	fHeadColorTol     := GVL_HeadRotate.fHeadColorTol,
+	fMinFaceBlobArea  := GVL_HeadRotate.fMinFaceBlobArea,
+	fMinFaceTotalArea := GVL_HeadRotate.fMinFaceTotalArea,
+	fHeadAlignTolPct  := GVL_HeadRotate.fHeadAlignTolPct,
+	fHeadRotGain      := GVL_HeadRotate.fHeadRotGain,
+	fMaxStepHeadDeg   := GVL_HeadRotate.fMaxStepHeadDeg,
+	bInvertFaceAngle  := GVL_HeadRotate.bInvertFaceAngle,
+	lrGearRatio       := GVL_HeadRotate.lrGearRatio,
+	bInvertMotorDir   := GVL_HeadRotate.bInvertMotorDir,
+	lrBlindSearchDeg  := GVL_HeadRotate.lrBlindSearchDeg,
+	lrMinRotateDeg    := GVL_HeadRotate.lrMinRotateDeg
+);
+
+// Auto-clear one-shot triggers
+IF GVL_Vision.bExecute          THEN GVL_Vision.bExecute          := FALSE; END_IF
+IF bTriggerPhoto                THEN bTriggerPhoto                := FALSE; END_IF
+IF GVL_HeadRotate.bTriggerPhoto THEN GVL_HeadRotate.bTriggerPhoto := FALSE; END_IF
+IF GVL_HeadRotate.bExecute      THEN GVL_HeadRotate.bExecute      := FALSE; END_IF
+IF GVL_Vision.bResetCamera      THEN GVL_Vision.bResetCamera      := FALSE; END_IF
+IF bClearLog                    THEN bClearLog                    := FALSE; END_IF
+
+// Publish PressVision height readbacks to GVL_Vision
+GVL_Vision.bBusy              := fbPressVision.bBusy;
+GVL_Vision.bDone              := fbPressVision.bDone;
+GVL_Vision.bError             := fbPressVision.bError;
+GVL_Vision.bCameraReady       := fbPressVision.bCameraReady;
+GVL_Vision.bCameraTrigSynced  := fbPressVision.bCameraTrigSynced;
+GVL_Vision.nCameraState       := fbPressVision.nCameraState;
+GVL_Vision.sCameraStateText   := fbPressVision.sCameraStateText;
+GVL_Vision.nLastHr            := fbPressVision.nLastHr;
+GVL_Vision.sLastStatusText    := fbPressVision.sLastStatusText;
+GVL_Vision.nImageWidth        := fbPressVision.nImageWidth;
+GVL_Vision.nImageHeight       := fbPressVision.nImageHeight;
+GVL_Vision.nLoaded            := fbPressVision.nLoaded;
+GVL_Vision.nErrorCount        := fbPressVision.nErrorCount;
+GVL_Vision.bLegoDetected      := fbPressVision.bLegoDetected;
+GVL_Vision.bLegoConnected     := fbPressVision.bLegoConnected;
+GVL_Vision.nHighestLightY     := fbPressVision.nHighestLightY;
+GVL_Vision.nLowestLightY      := fbPressVision.nLowestLightY;
+GVL_Vision.nHeightPx          := fbPressVision.nHeightPx;
+GVL_Vision.nHeightDeltaPx     := fbPressVision.nHeightDeltaPx;
+GVL_Vision.nHeightTolerancePx := fbPressVision.nHeightTolerancePx;
+GVL_Vision.nContourCount      := fbPressVision.nContourCount;
+GVL_Vision.fBackground        := fbPressVision.fBackground;
+GVL_Vision.fThresholdUsed     := fbPressVision.fThresholdUsed;
+
+// Publish HeadRotateVision readbacks & calculated motor degrees to GVL_HeadRotate
+GVL_HeadRotate.bDone              := fbHeadRotateVision.bDone;
+GVL_HeadRotate.bError             := fbHeadRotateVision.bError;
+GVL_HeadRotate.nLastHr            := fbHeadRotateVision.nLastHr;
+GVL_HeadRotate.sStatusText        := fbHeadRotateVision.sStatusText;
+GVL_HeadRotate.bHeadDetected      := fbHeadRotateVision.bHeadDetected;
+GVL_HeadRotate.bFaceDetected      := fbHeadRotateVision.bFaceDetected;
+GVL_HeadRotate.bHeadAligned       := fbHeadRotateVision.bHeadAligned;
+GVL_HeadRotate.nActiveRoiX        := fbHeadRotateVision.nActiveRoiX;
+GVL_HeadRotate.nActiveRoiY        := fbHeadRotateVision.nActiveRoiY;
+GVL_HeadRotate.nActiveRoiW        := fbHeadRotateVision.nActiveRoiW;
+GVL_HeadRotate.nActiveRoiH        := fbHeadRotateVision.nActiveRoiH;
+GVL_HeadRotate.nHeadXMin          := fbHeadRotateVision.nHeadXMin;
+GVL_HeadRotate.nHeadYMin          := fbHeadRotateVision.nHeadYMin;
+GVL_HeadRotate.nHeadWidthPx       := fbHeadRotateVision.nHeadWidthPx;
+GVL_HeadRotate.nHeadHeightPx      := fbHeadRotateVision.nHeadHeightPx;
+GVL_HeadRotate.fHeadCenterX       := fbHeadRotateVision.fHeadCenterX;
+GVL_HeadRotate.fHeadCenterY       := fbHeadRotateVision.fHeadCenterY;
+GVL_HeadRotate.fHeadMmPerPx       := fbHeadRotateVision.fHeadMmPerPx;
+GVL_HeadRotate.fHeadBgH           := fbHeadRotateVision.fHeadBgH;
+GVL_HeadRotate.fHeadBgS           := fbHeadRotateVision.fHeadBgS;
+GVL_HeadRotate.fHeadBgV           := fbHeadRotateVision.fHeadBgV;
+GVL_HeadRotate.nFaceFeatureCount  := fbHeadRotateVision.nFaceFeatureCount;
+GVL_HeadRotate.fFaceAreaPx        := fbHeadRotateVision.fFaceAreaPx;
+GVL_HeadRotate.fFaceCenterX       := fbHeadRotateVision.fFaceCenterX;
+GVL_HeadRotate.fFaceCenterY       := fbHeadRotateVision.fFaceCenterY;
+GVL_HeadRotate.fFaceOffsetPx      := fbHeadRotateVision.fFaceOffsetPx;
+GVL_HeadRotate.fFaceOffsetMm      := fbHeadRotateVision.fFaceOffsetMm;
+GVL_HeadRotate.fFaceOffsetPct     := fbHeadRotateVision.fFaceOffsetPct;
+GVL_HeadRotate.fFaceAngleDeg      := fbHeadRotateVision.fFaceAngleDeg;
+GVL_HeadRotate.fCorrectionHeadDeg := fbHeadRotateVision.fCorrectionHeadDeg;
+GVL_HeadRotate.lrPlannedHeadDeg   := fbHeadRotateVision.lrPlannedHeadDeg;
+GVL_HeadRotate.lrMotorRotateDeg   := fbHeadRotateVision.lrMotorRotateDeg;
+GVL_HeadRotate.lrMotorRotations   := fbHeadRotateVision.lrMotorRotations;
+
+// Publish direct Vison readbacks & trigger height log
+bBusy                    := fbPressVision.bBusy;
+bDone                    := fbPressVision.bDone;
+bError                   := fbPressVision.bError;
+bLegoDetected            := fbPressVision.bLegoDetected;
+bLegoConnected           := fbPressVision.bLegoConnected;
+nHeightPx                := fbPressVision.nHeightPx;
+fCurrentDeviationPercent := fbPressVision.fCurrentDeviationPercent;
+
+bHeadDetected            := fbHeadRotateVision.bHeadDetected;
+bFaceDetected            := fbHeadRotateVision.bFaceDetected;
+bHeadAligned             := fbHeadRotateVision.bHeadAligned;
+lrPlannedHeadDeg         := fbHeadRotateVision.lrPlannedHeadDeg;
+lrMotorRotateDeg         := fbHeadRotateVision.lrMotorRotateDeg;
+lrMotorRotations         := fbHeadRotateVision.lrMotorRotations;
+
+nLogCount                := fbPressVision.nLogCount;
+aLogTriggerNo            := fbPressVision.aLogTriggerNo;
+aLogHeightPx             := fbPressVision.aLogHeightPx;
+aLogDeviationPct         := fbPressVision.aLogDeviationPct;
+aLogConnected            := fbPressVision.aLogConnected;
+aLogTopY                 := fbPressVision.aLogTopY;
+aLogBottomY              := fbPressVision.aLogBottomY;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

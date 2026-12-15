@@ -1,0 +1,57 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="GVL_Vision" Id="{d2000005-1111-4444-8888-000000000001}">
+    <Declaration><![CDATA[// v2.5 Clean Vision Controls, Calibration & Live Readbacks
+// TriggerMode, TriggerSource & ExposureTime are configured natively in TwinCAT Camera1 Configuration Assistant / InitCameraCommands.
+// Camera ROI, binning & snapshot export are handled natively in TwinCAT XAE (GenICam & ADS Image Watch).
+VAR_GLOBAL
+	// Capture, trigger & illumination controls
+	bExecute             : BOOL  := FALSE; // One-shot trigger (auto-cleared by Vison)
+	bContinuousMode      : BOOL  := FALSE; // Toggle: live continuous inspection
+	bUseSoftwareTrigger  : BOOL  := TRUE;  // TRUE = Software Trigger (calls TriggerImage()); FALSE = Free-Run (calls GetCurrentImage())
+	bResetCamera         : BOOL  := FALSE; // One-shot camera reset (auto-cleared by Vison)
+	nLiveCycleMs         : UDINT := 250;   // Live capture interval in ms (clamped 50..5000 ms)
+	nExposureTimeUs      : UDINT := 4500; // Reference/Watch display only; set ExposureTime in Camera1 Configuration Assistant
+	bLightManualOn       : BOOL  := FALSE; // Manual light override ON
+	bLightAutoWithVision : BOOL  := TRUE;  // Auto-turn on MAIN.lightOutput1 while inspecting (with 50 ms pre-trigger settle)
+
+	// Lego height inspection tuning
+	nTargetHeightPixels  : DINT  := 1800;  // Expected Lego height (px)
+	fDeviationPercent    : LREAL := 1.0;   // Allowed +/- % deviation
+	fThresholdOffset     : LREAL := 50.0;  // Auto threshold = background + offset
+	fFixedThreshold      : LREAL := 0.0;   // > 0 = fixed threshold instead of automatic
+	fMinBlobArea         : LREAL := 300.0;  // Minimum contour area (px^2)
+
+	// Live readbacks published by Vison
+	bBusy                : BOOL       := FALSE;
+	bDone                : BOOL       := FALSE;
+	bError               : BOOL       := FALSE;
+	bCameraReady         : BOOL       := FALSE;
+	bCameraTrigSynced    : BOOL       := FALSE; // TRUE when Camera1 is in ACQUIRING/TRIGGERING state
+	nCameraState         : DINT       := 0;
+	sCameraStateText     : STRING(40) := 'INITIAL';
+	nLastHr              : DINT       := 0;
+	sLastStatusText      : STRING(80) := 'Waiting for Camera1 (GigE Vision)...';
+	nImageWidth          : UDINT      := 0;
+	nImageHeight         : UDINT      := 0;
+	nLoaded              : UDINT      := 0;
+	nErrorCount          : UDINT      := 0;
+	bLegoDetected        : BOOL       := FALSE;
+	bLegoConnected       : BOOL       := FALSE;
+	nHighestLightY       : DINT       := 0;
+	nLowestLightY        : DINT       := 0;
+	nHeightPx            : DINT       := 0;
+	nHeightDeltaPx       : DINT       := 0;
+	nHeightTolerancePx   : DINT       := 0;
+	nContourCount        : UDINT      := 0;
+	fBackground          : LREAL      := 0.0;
+	fThresholdUsed       : LREAL      := 0.0;
+	nTaskAlive           : UDINT      := 0;
+
+	// X113 EtherCAT P camera power/bus diagnostics (published by MAIN / PlcTask)
+	nX113DevState        : UINT       := 0;
+	bEk1322UsUndervolt   : BOOL       := FALSE;
+	bEk1322UpUndervolt   : BOOL       := FALSE;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

@@ -1,0 +1,12 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="xplanarParam" Id="{d6e38910-2c4f-43b8-b335-4cf84c95faea}" ParameterList="True">
+    <Declaration><![CDATA[//Settings for Xplanar demo project
+{attribute 'qualified_only'}
+VAR_GLOBAL CONSTANT
+	cuiNoMovers: UINT:= 1; // Number of movers (starting by 1)
+	cuiNoTracks: UINT:= 2; //Number of tracks
+	cuiObjectListMax: UINT:= 50; //Object list max
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>
